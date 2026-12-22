@@ -1,0 +1,13 @@
+version: 1
+mode: observe
+
+review:
+  run: manual
+
+rules:
+  - name: Every change needs one person
+    paths: ["**"]
+    auto_approve: { max_lines: 250 }
+
+  - name: Deploys and CI always need a person
+    paths: ["alchemy.run.ts", ".github/**"]
