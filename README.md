@@ -38,7 +38,7 @@ bun run deploy
 
 ## GitHub App
 
-Set the webhook URL to `<worker url>/webhooks/github`, the content type to `application/json`, and the secret to the value in `.env`.
+Set the webhook URL to `<worker url>/webhooks/github` and the webhook secret to the value in `.env`.
 
 | Repository permission (read) | Events |
 | --- | --- |
