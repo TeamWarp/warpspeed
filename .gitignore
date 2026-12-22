@@ -3,6 +3,9 @@
 # dependencies (bun install)
 node_modules
 
+# alchemy local state
+.alchemy
+
 # output
 out
 dist
