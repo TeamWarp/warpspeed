@@ -1,0 +1,278 @@
+import * as Array from "effect/Array";
+import * as Boolean from "effect/Boolean";
+import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
+import * as Equivalence from "effect/Equivalence";
+import { pipe } from "effect/Function";
+import * as Glob from "effect/Glob";
+import * as Number from "effect/Number";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as String from "effect/String";
+import * as Struct from "effect/Struct";
+import { type Condition, isTeam, type Policy, POLICY_PATH, type Rule } from "./schema.ts";
+import type { GitHubError } from "../github/http.ts";
+import { type TeamNotFound, Teams } from "./teams.ts";
+
+const POLICY_FILE_RULE: Rule = {
+  name: `Changes to ${POLICY_PATH} need a person`,
+  paths: [POLICY_PATH],
+  approvals: 1,
+  dismiss_stale: true,
+};
+
+const UNCOVERED_FILES_RULE: Rule = {
+  name: "Files that no rule covers need a person",
+  paths: ["**"],
+  approvals: 1,
+  dismiss_stale: false,
+};
+
+export const decideApproval = Effect.fn("decideApproval")(function* (
+  policy: Policy,
+  facts: Facts,
+): Effect.fn.Return<Decision, TeamNotFound | GitHubError, Teams> {
+  const rules = yield* applicableRules(policy, facts);
+  const requirements = Array.flatten(
+    yield* forEachInParallel(rules, (rule) => requirementsOf(rule, facts)),
+  );
+
+  if (Array.every(requirements, ({ status }) => status === "met")) {
+    return { status: "approved_by_people", requirements };
+  }
+
+  const isApprovedByBot = hasPassingReview(facts) && (yield* botMayApprove(policy, facts, rules));
+  return { status: isApprovedByBot ? "approved_by_bot" : "waiting", requirements };
+});
+
+export const qualifiesForAutomaticReview = Effect.fn("qualifiesForAutomaticReview")(function* (
+  policy: Policy,
+  facts: Facts,
+) {
+  if (!wantsAutomaticReview(policy, facts)) return false;
+
+  return yield* botMayApprove(policy, facts, yield* applicableRules(policy, facts));
+});
+
+/* Helpers */
+
+const wantsAutomaticReview = ({ review }: Policy, { isDraft, revision }: Facts) => {
+  if (review.run === "manual") return false;
+  if (isDraft && !review.drafts) return false;
+
+  return !review.branches || matchesAnyPattern(review.branches)(revision.base);
+};
+
+const applicableRules = Effect.fnUntraced(function* (policy: Policy, facts: Facts) {
+  const candidates = Array.append(policy.rules, POLICY_FILE_RULE);
+  const areActive = yield* forEachInParallel(candidates, (rule) => isRuleActive(rule, facts));
+  const active = Array.filter(candidates, (_, index) => areActive[index] === true);
+  if (facts.hasUnlistedFiles) return Array.append(active, UNCOVERED_FILES_RULE);
+
+  const paths = changedPaths(facts);
+  const rules = Array.filter(active, (rule) => Array.some(paths, matchesAnyPattern(rule.paths)));
+  const isCovered = matchesAnyPattern(Array.flatMap(rules, Struct.get("paths")));
+  const isFullyCovered = Array.isReadonlyArrayNonEmpty(paths) && Array.every(paths, isCovered);
+
+  return isFullyCovered ? rules : Array.append(rules, UNCOVERED_FILES_RULE);
+});
+
+const isRuleActive = Effect.fnUntraced(function* (rule: Rule, facts: Facts) {
+  if (rule.if && !(yield* conditionHolds(rule.if, facts))) return false;
+  if (rule.unless && (yield* conditionHolds(rule.unless, facts))) return false;
+
+  return true;
+});
+
+const conditionHolds = Effect.fnUntraced(function* (condition: Condition, facts: Facts) {
+  const { opened_by, only_authors, base, max_lines } = condition;
+
+  if (opened_by) {
+    const accounts = yield* expandTeams(opened_by);
+    if (!includesLogin(accounts, facts.openedBy)) return false;
+  }
+  if (only_authors) {
+    const accounts = yield* expandTeams(only_authors);
+    const otherAuthors = excludeLogins(authorsAndOpener(facts), accounts);
+    if (Array.isReadonlyArrayNonEmpty(otherAuthors)) return false;
+  }
+  if (base && !matchesAnyPattern(base)(facts.revision.base)) return false;
+  if (max_lines) {
+    return Option.exists(countChangedLines(facts), Number.isLessThanOrEqualTo(max_lines));
+  }
+
+  return true;
+});
+
+const requirementsOf = Effect.fnUntraced(function* (
+  rule: Rule,
+  facts: Facts,
+): Effect.fn.Return<ReadonlyArray<Requirement>, TeamNotFound | GitHubError, Teams> {
+  const approvedBy = loginsThatApproved(rule, facts);
+  const fromAnyone: Requirement = {
+    rule: rule.name,
+    from: "anyone",
+    needed: rule.approvals,
+    approvedBy,
+    status: approvedBy.length >= rule.approvals ? "met" : "waiting",
+  };
+  if (!rule.approvers) return [fromAnyone];
+
+  const authors = authorsAndOpener(facts);
+  const eligible = excludeLogins(yield* expandTeams(rule.approvers), authors);
+  const fallsBack = rule.fallback === "anyone" && eligible.length < rule.approvals;
+  const needed = fallsBack ? eligible.length : rule.approvals;
+  const approvedByEligible = Array.filter(approvedBy, (login) => includesLogin(eligible, login));
+  const fromApprovers: Requirement = {
+    rule: rule.name,
+    from: excludeLogins(rule.approvers, authors),
+    needed,
+    approvedBy: approvedByEligible,
+    status: requirementStatus(approvedByEligible.length, needed, eligible.length),
+  };
+  if (!fallsBack) return [fromApprovers];
+
+  return Array.isReadonlyArrayNonEmpty(eligible) ? [fromApprovers, fromAnyone] : [fromAnyone];
+});
+
+const requirementStatus = (approved: number, needed: number, eligible: number) => {
+  if (approved >= needed) return "met";
+
+  return eligible >= needed ? "waiting" : "unreachable";
+};
+
+const loginsThatApproved = (rule: Rule, facts: Facts) => {
+  const authors = authorsAndOpener(facts);
+  const canApprove = ({ login, isBot, canWrite }: Approval) =>
+    !isBot && canWrite && !includesLogin(authors, login);
+  const stillCounts = ({ revision, rulesWhenGiven }: Approval) =>
+    Equal.equals(revision, facts.revision) ||
+    (!rule.dismiss_stale && Array.contains(rulesWhenGiven, rule.name));
+
+  return pipe(
+    facts.approvals,
+    Array.filter(canApprove),
+    Array.filter(stillCounts),
+    Array.map(Struct.get("login")),
+    uniqueLogins,
+  );
+};
+
+const botMayApprove = Effect.fnUntraced(function* (
+  policy: Policy,
+  facts: Facts,
+  rules: ReadonlyArray<Rule>,
+) {
+  const rulesAllowIt = yield* forEachInParallel(rules, ({ auto_approve }) =>
+    auto_approve ? conditionHolds(auto_approve, facts) : Effect.succeed(false),
+  );
+
+  return !facts.isFork && !reviewSkipsFiles(policy, facts) && Boolean.every(rulesAllowIt);
+});
+
+const hasPassingReview = ({ review, revision }: Facts) =>
+  Option.exists(review, (latest) => latest.passed && Equal.equals(latest.revision, revision));
+
+const reviewSkipsFiles = (policy: Policy, facts: Facts) =>
+  Array.some(changedPaths(facts), matchesAnyPattern(policy.review.ignore_paths));
+
+const expandTeams = Effect.fnUntraced(function* (names: ReadonlyArray<string>) {
+  const teams = yield* Teams;
+  const accounts = yield* forEachInParallel(names, (name) =>
+    isTeam(name) ? teams.membersOf(name) : Effect.succeed([name]),
+  );
+
+  return uniqueLogins(Array.flatten(accounts));
+});
+
+/** Fails with the first error in list order, so two missing teams always give the same message. */
+const forEachInParallel = <A, B, E, R>(
+  items: ReadonlyArray<A>,
+  run: (item: A) => Effect.Effect<B, E, R>,
+) =>
+  Effect.validate(items, run, { concurrency: "unbounded" }).pipe(
+    Effect.mapError(Array.headNonEmpty),
+  );
+
+const isSameLogin = Equivalence.mapInput(String.Equivalence, (login: string) =>
+  String.toLowerCase(login),
+);
+const includesLogin = Array.containsWith(isSameLogin);
+const excludeLogins = Array.differenceWith(isSameLogin);
+const uniqueLogins = Array.dedupeWith(isSameLogin);
+
+const authorsAndOpener = ({ openedBy, authors }: Facts) => Array.append(authors, openedBy);
+
+const changedPaths = ({ files }: Facts) =>
+  Array.flatMap(files, ({ path, previousPath }) => [path, ...Option.toArray(previousPath)]);
+
+const countChangedLines = ({ files, hasUnlistedFiles }: Facts) =>
+  hasUnlistedFiles
+    ? Option.none()
+    : Option.map(Option.all(Array.map(files, Struct.get("lines"))), Number.sumAll);
+
+const matchesAnyPattern = (patterns: ReadonlyArray<string>) => {
+  const globs = Array.map(patterns, (pattern) => Glob.make(pattern, { dot: true }));
+
+  return (value: string) => Array.some(globs, Glob.match(value));
+};
+
+/* Schemas */
+
+const Revision = Schema.Struct({
+  base: Schema.String,
+  mergeBase: Schema.String,
+  head: Schema.String,
+});
+
+const ChangedFile = Schema.Struct({
+  path: Schema.String,
+  previousPath: Schema.Option(Schema.String),
+  lines: Schema.Option(Schema.Int),
+});
+
+const Approval = Schema.Struct({
+  id: Schema.Int,
+  login: Schema.String,
+  isBot: Schema.Boolean,
+  canWrite: Schema.Boolean,
+  revision: Revision,
+  rulesWhenGiven: Schema.Array(Schema.String),
+});
+
+const Review = Schema.Struct({
+  revision: Revision,
+  passed: Schema.Boolean,
+});
+
+export const Facts = Schema.Struct({
+  revision: Revision,
+  isDraft: Schema.Boolean,
+  isFork: Schema.Boolean,
+  openedBy: Schema.String,
+  authors: Schema.Array(Schema.String),
+  files: Schema.Array(ChangedFile),
+  hasUnlistedFiles: Schema.Boolean,
+  approvals: Schema.Array(Approval),
+  review: Schema.Option(Review),
+});
+
+const Requirement = Schema.Struct({
+  rule: Schema.String,
+  from: Schema.Union([Schema.Literal("anyone"), Schema.Array(Schema.String)]),
+  needed: Schema.Int,
+  approvedBy: Schema.Array(Schema.String),
+  status: Schema.Literals(["met", "waiting", "unreachable"]),
+});
+
+export const Decision = Schema.Struct({
+  status: Schema.Literals(["approved_by_people", "approved_by_bot", "waiting"]),
+  requirements: Schema.Array(Requirement),
+});
+
+export type Revision = typeof Revision.Type;
+export type ChangedFile = typeof ChangedFile.Type;
+export type Approval = typeof Approval.Type;
+export type Facts = typeof Facts.Type;
+export type Requirement = typeof Requirement.Type;
+export type Decision = typeof Decision.Type;
