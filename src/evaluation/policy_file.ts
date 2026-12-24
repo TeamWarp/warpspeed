@@ -2,8 +2,7 @@ import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Glob from "effect/Glob";
 import * as Option from "effect/Option";
-import { GitHub } from "../github/client.ts";
-import type { Revision } from "../policy/decide_approval.ts";
+import { GitHub, type PullRequest } from "../github/client.ts";
 import { parsePolicy, type Policy, POLICY_PATH } from "../policy/schema.ts";
 
 export interface Proposal {
@@ -11,16 +10,18 @@ export interface Proposal {
   readonly message: string;
 }
 
-export const loadPolicy = Effect.fn("loadPolicy")(function* (commit?: string) {
-  const github = yield* GitHub;
-  const file = yield* github.getFile(POLICY_PATH, commit);
-
-  return yield* Effect.transposeOption(Option.map(file, parsePolicy));
-});
+export const parsePolicyFile = (file: Option.Option<string>) =>
+  Effect.transposeOption(Option.map(file, parsePolicy));
 
 export const reviewProposedPolicy = Effect.fn("reviewProposedPolicy")(
-  function* ({ base, head }: Revision) {
-    const policy = yield* loadPolicy(head);
+  function* ({
+    headRefOid,
+    baseRefName,
+    requiredChecks,
+  }: Pick<PullRequest, "headRefOid" | "baseRefName" | "requiredChecks">) {
+    const github = yield* GitHub;
+    const file = yield* github.getFile(POLICY_PATH, headRefOid);
+    const policy = yield* parsePolicyFile(file);
     if (Option.isNone(policy)) {
       return Option.some<Proposal>({
         isBroken: false,
@@ -28,11 +29,7 @@ export const reviewProposedPolicy = Effect.fn("reviewProposedPolicy")(
       });
     }
 
-    const github = yield* GitHub;
-    const { files, requiredChecks } = yield* Effect.all(
-      { files: github.listFiles(head), requiredChecks: github.listRequiredChecks(base) },
-      { concurrency: "unbounded" },
-    );
+    const files = yield* github.listFiles(headRefOid);
     const unusedPaths = Option.match(files, {
       onNone: () => [],
       onSome: (paths) => unusedPatterns(policy.value, paths),
@@ -41,7 +38,7 @@ export const reviewProposedPolicy = Effect.fn("reviewProposedPolicy")(
     const warnings = Array.getSomes([
       warnAbout("These paths match no files, so they protect nothing", unusedPaths),
       warnAbout(
-        `These checks aren't required on ${base}, so ignoring them does nothing`,
+        `These checks aren't required on ${baseRefName}, so ignoring them does nothing`,
         unusedChecks,
       ),
     ]);

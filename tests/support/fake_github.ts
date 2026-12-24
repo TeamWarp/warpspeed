@@ -16,6 +16,10 @@ const APP_ID = "1234";
 const TOKEN = "installation-token";
 const REPOSITORY_ID = 42;
 
+const FILES_IN_A_COMPARISON = 300;
+const LINES_IN_A_COMPARISON = 20_000;
+const LONGEST_TEXT = 512_000;
+
 const keys = generateKeyPairSync("rsa", {
   modulusLength: 2048,
   publicKeyEncoding: { type: "spki", format: "pem" },
@@ -30,7 +34,7 @@ export interface World {
   proposedPolicy: string | undefined;
   state: "open" | "closed";
   draft: boolean;
-  openedBy: string;
+  openedBy: string | null;
   head: string;
   base: string;
   headRepositoryId: number | null;
@@ -39,10 +43,9 @@ export interface World {
   commits: ReadonlyArray<string | null>;
   reviews: ReadonlyArray<{
     id: number;
-    login: string;
+    login: string | null;
     state?: string;
     commit?: string;
-    type?: string;
   }>;
   readers: ReadonlyArray<string>;
   teams: Readonly<Record<string, ReadonlyArray<string>>>;
@@ -50,7 +53,7 @@ export interface World {
   requiredChecks: ReadonlyArray<string>;
   checkRuns: ReadonlyArray<{ name: string; status?: string; conclusion?: string }>;
   statuses: ReadonlyArray<{ context: string; state: string }>;
-  outages: Array<number>;
+  outages: Array<number | (() => Response)>;
   beforeEach: (request: string) => void;
 }
 
@@ -92,6 +95,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
   };
   const requests: Array<string> = [];
   const checks = new Map<number, PostedCheck>();
+  const comparisons = new Map<string, Pick<World, "files" | "commits">>();
 
   const respondToRequest = Effect.fnUntraced(function* (
     request: HttpClientRequest.HttpClientRequest,
@@ -102,7 +106,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     world.beforeEach(route);
 
     const outage = world.outages.shift();
-    if (outage) return emptyResponse(outage);
+    if (outage) return typeof outage === "number" ? emptyResponse(outage) : outage();
     if (!request.headers["user-agent"]) return emptyResponse(403);
 
     const credential = request.headers.authorization?.replace("Bearer ", "") ?? "";
@@ -111,7 +115,14 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
       if (!isAcceptedJwt(credential, now)) return emptyResponse(401);
 
       return pathname === `/app/installations/${INSTALLATION_ID}/access_tokens`
-        ? Response.json({ token: TOKEN, permissions: world.permissions }, { status: 201 })
+        ? Response.json(
+            {
+              token: TOKEN,
+              expires_at: new Date(now + 3_600_000).toISOString(),
+              permissions: world.permissions,
+            },
+            { status: 201 },
+          )
         : emptyResponse(404);
     }
     if (credential !== TOKEN) return emptyResponse(401);
@@ -131,76 +142,30 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
       return items.slice(start, start + size);
     };
 
+    if (route === "POST /graphql") return answerPullRequestQuery(jsonIn(request));
     if (route === `GET ${repository}/contents/warpspeed.yml`) {
-      const policy = search.has("ref") ? world.proposedPolicy : world.policy;
-      return policy === undefined ? emptyResponse(404) : new Response(policy);
-    }
-    if (route === `GET ${repository}/pulls/1`) {
-      return Response.json({
-        state: world.state,
-        draft: world.draft,
-        user: { login: world.openedBy },
-        changed_files: world.changedFiles ?? world.files.length,
-        head: {
-          sha: world.head,
-          repo: world.headRepositoryId === null ? null : { id: world.headRepositoryId },
-        },
-        base: { ref: world.base, repo: { id: REPOSITORY_ID } },
-      });
+      const { proposedPolicy } = world;
+      return proposedPolicy === undefined ? emptyResponse(404) : new Response(proposedPolicy);
     }
     if (route === `GET ${repository}/pulls/1/files`) {
-      return Response.json(requestedPageOf(world.files.map((file) => ({ changes: 10, ...file }))));
+      return Response.json(requestedPageOf(world.files.map(toFile)));
     }
-    if (route === `GET ${repository}/pulls/1/reviews`) {
-      const reviews = world.reviews.map((review) => ({
-        id: review.id,
-        user: { login: review.login, type: review.type ?? "User" },
-        state: review.state ?? "APPROVED",
-        commit_id: review.commit ?? world.head,
-      }));
-      return Response.json(requestedPageOf(reviews));
-    }
-    const [, base] = /^GET \/repos\/acme\/app\/compare\/(.+)\.\.\./.exec(route) ?? [];
-    if (base) {
+    const [, compared, base] =
+      /^GET \/repos\/acme\/app\/compare\/((.+)\.\.\..+)$/.exec(route) ?? [];
+    if (compared) {
+      const { commits, files } = comparisons.get(compared) ?? world;
       return Response.json({
         merge_base_commit: { sha: `merge-base-with-${base}` },
-        commits: requestedPageOf(world.commits).map((login) => ({
+        commits: requestedPageOf(commits).map((login) => ({
           author: login === null ? null : { login },
           committer: { login: "web-flow" },
         })),
+        ...(search.get("page") === "1" ? { files: toComparedFiles(files) } : {}),
       });
     }
     if (route.startsWith(`GET ${repository}/git/trees/`)) {
       const tree = world.tree.map((path) => ({ path, type: "blob" }));
       return Response.json({ truncated: false, tree });
-    }
-    if (route === `GET ${repository}/rules/branches/${encodeURIComponent(world.base)}`) {
-      const required = world.requiredChecks.map((context) => ({ context }));
-      const rules = [
-        { type: "deletion" },
-        { type: "pull_request", parameters: { required_approving_review_count: 1 } },
-        { type: "required_status_checks", parameters: { required_status_checks: required } },
-      ];
-      return Response.json(requestedPageOf(rules));
-    }
-    if (route === `GET ${repository}/commits/${world.head}/check-runs`) {
-      const runs = world.checkRuns.map(({ name, status = "completed", conclusion = null }) => ({
-        name,
-        status,
-        conclusion,
-      }));
-      return Response.json({ total_count: runs.length, check_runs: requestedPageOf(runs) });
-    }
-    if (route === `GET ${repository}/commits/${world.head}/status`) {
-      return Response.json({ state: "pending", statuses: requestedPageOf(world.statuses) });
-    }
-
-    const [, reader] =
-      /^GET \/repos\/acme\/app\/collaborators\/(.+)\/permission$/.exec(route) ?? [];
-    if (reader) {
-      if (reader === "deleted-user") return emptyResponse(404);
-
-      return Response.json({ permission: world.readers.includes(reader) ? "read" : "write" });
     }
     const [, org, team] = /^GET \/orgs\/(.+)\/teams\/(.+)\/members$/.exec(route) ?? [];
     if (org) {
@@ -212,7 +177,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
 
     const [, existing] = /^PATCH \/repos\/acme\/app\/check-runs\/(\d+)$/.exec(route) ?? [];
     if (existing || route === `POST ${repository}/check-runs`) {
-      const body = checkRunIn(request);
+      const body: CheckRunBody = jsonIn(request);
       const id = existing ? Number(existing) : checks.size + 1;
       const previous = checks.get(id);
       checks.set(id, {
@@ -226,6 +191,65 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     }
 
     throw new Error(`The fake GitHub doesn't know ${route}`);
+  };
+
+  const answerPullRequestQuery = ({ variables }: PullRequestQueryBody): Response => {
+    const { policy, files, commits, head, base, headRepositoryId } = world;
+    comparisons.set(`${base}...${head}`, { files, commits });
+
+    const reviews = world.reviews.map(({ id, login, state = "APPROVED", commit = head }) => ({
+      fullDatabaseId: `${id}`,
+      state,
+      author: login === null ? null : toActor(login),
+      commit: { oid: commit },
+      authorCanPushToRepository: login !== null && !world.readers.includes(login),
+    }));
+    const checkRuns = world.checkRuns.map(({ name, status = "completed", conclusion }) => ({
+      __typename: "CheckRun",
+      name,
+      status: status.toUpperCase(),
+      conclusion: conclusion?.toUpperCase() ?? null,
+    }));
+    const statuses = world.statuses.map(({ context, state }) => ({
+      __typename: "StatusContext",
+      context,
+      state: state.toUpperCase(),
+    }));
+    const contexts = [...checkRuns, ...statuses];
+    const rules = [
+      { parameters: null },
+      { parameters: {} },
+      {
+        parameters: { requiredStatusChecks: world.requiredChecks.map((context) => ({ context })) },
+      },
+    ];
+
+    return Response.json({
+      data: {
+        repository: {
+          id: `${REPOSITORY_ID}`,
+          policyFile:
+            policy === undefined
+              ? null
+              : { text: policy.slice(0, LONGEST_TEXT), isTruncated: policy.length > LONGEST_TEXT },
+          pullRequest: {
+            state: world.state.toUpperCase(),
+            isDraft: world.draft,
+            changedFiles: world.changedFiles ?? files.length,
+            additions: files.map(toFile).reduce((lines, { changes }) => lines + changes, 0),
+            deletions: 0,
+            headRefOid: head,
+            baseRefName: base,
+            author: world.openedBy === null ? null : toActor(world.openedBy),
+            headRepository: headRepositoryId === null ? null : { id: `${headRepositoryId}` },
+            reviews: pageAfter(variables.reviewsAfter, reviews),
+            statusCheckRollup:
+              contexts.length > 0 ? { contexts: pageAfter(variables.checksAfter, contexts) } : null,
+            baseRef: { rules: pageAfter(variables.rulesAfter, rules) },
+          },
+        },
+      },
+    });
   };
 
   const network = Layer.succeed(
@@ -256,6 +280,14 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
   };
 };
 
+interface PullRequestQueryBody {
+  readonly variables: {
+    readonly reviewsAfter: string | null;
+    readonly checksAfter: string | null;
+    readonly rulesAfter: string | null;
+  };
+}
+
 interface CheckRunBody {
   readonly name?: string;
   readonly head_sha?: string;
@@ -264,10 +296,40 @@ interface CheckRunBody {
   readonly output: { readonly title: string; readonly summary: string };
 }
 
-const checkRunIn = ({ body }: HttpClientRequest.HttpClientRequest): CheckRunBody => {
+const jsonIn = ({ body }: HttpClientRequest.HttpClientRequest) => {
   if (body._tag !== "Uint8Array") throw new Error("Expected a JSON body");
 
   return JSON.parse(new TextDecoder().decode(body.body));
+};
+
+const toFile = (file: World["files"][number]) => ({ changes: 10, ...file });
+
+const toComparedFiles = (files: World["files"]) => {
+  let lines = 0;
+  return files.slice(0, FILES_IN_A_COMPARISON).map((file) => {
+    const { changes, ...rest } = toFile(file);
+    lines += changes;
+    return { ...rest, changes: lines > LINES_IN_A_COMPARISON ? 0 : changes };
+  });
+};
+
+const toActor = (login: string) =>
+  login.endsWith("[bot]")
+    ? { __typename: "Bot", login: login.replace("[bot]", "") }
+    : { __typename: "User", login };
+
+const pageAfter = <A>(cursor: string | null, items: ReadonlyArray<A>) => {
+  const start = Number(cursor ?? 0);
+  const nodes = items.slice(start, start + 100);
+  const end = start + nodes.length;
+
+  return {
+    nodes,
+    pageInfo: {
+      hasNextPage: end < items.length,
+      endCursor: nodes.length > 0 ? `${end}` : null,
+    },
+  };
 };
 
 const emptyResponse = (code: number) => new Response(null, { status: code });

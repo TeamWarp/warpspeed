@@ -29,30 +29,36 @@ const makeStorage = () => {
 
 const isJson = Schema.is(Schema.Json);
 
-const makeScheduler = () => {
-  const jobs = new Map<string, Effect.Effect<unknown>>();
-  const callbacks = Callbacks.of({
-    make: ((name: string, handler: (payload: unknown) => Effect.Effect<unknown>) =>
-      Effect.succeed({
-        schedule: (id: string, { payload }: { payload: unknown }) =>
-          Effect.sync(() => {
-            if (!isJson(payload)) throw new Error("Alarm payload must be a JSON value");
-            jobs.set(`${name}:${id}`, handler(payload));
-          }),
-      })) as never,
-  });
+interface Job {
+  readonly run: Effect.Effect<unknown>;
+  readonly scheduledAt: number;
+}
 
-  const runJobs = Effect.suspend(() => {
-    const due = [...jobs];
-    return Effect.forEach(due, ([id, job]) =>
+const makeScheduler = () => {
+  const jobs = new Map<string, Job>();
+  const callbacksOf = (object: string) =>
+    Callbacks.of({
+      make: ((name: string, handler: (payload: unknown) => Effect.Effect<unknown>) =>
+        Effect.succeed({
+          schedule: (id: string, { at, payload }: { at: number; payload: unknown }) =>
+            Effect.sync(() => {
+              if (!isJson(payload)) throw new Error("Alarm payload must be a JSON value");
+              jobs.set(`${object}:${name}:${id}`, { run: handler(payload), scheduledAt: at });
+            }),
+          getStatus: (id: string) => Effect.sync(() => jobs.get(`${object}:${name}:${id}`)),
+        })) as never,
+    });
+
+  const runJobs = Effect.suspend(() =>
+    Effect.forEach([...jobs], ([id, job]) =>
       Effect.andThen(
-        job,
+        job.run,
         Effect.sync(() => jobs.get(id) === job && jobs.delete(id)),
       ),
-    );
-  });
+    ),
+  );
 
-  return { callbacks, jobs, runJobs };
+  return { callbacksOf, jobs, runJobs };
 };
 
 export const provideRuntime = Effect.provideService(RuntimeContext, {} as never);
@@ -61,7 +67,7 @@ export const inMemoryNamespace = <Shape, R1, R2>(
   make: Effect.Effect<Effect.Effect<Shape, never, R1>, never, R2>,
 ) => {
   const objects = new Map<string, { shape: Shape; storage: ReturnType<typeof makeStorage> }>();
-  const { callbacks, jobs, runJobs } = makeScheduler();
+  const { callbacksOf, jobs, runJobs } = makeScheduler();
 
   const openObject = (name: string) => {
     const existing = objects.get(name);
@@ -71,7 +77,7 @@ export const inMemoryNamespace = <Shape, R1, R2>(
     const shape = Effect.runSync(
       Effect.flatten(make).pipe(
         Effect.provideService(Cloudflare.DurableObjectState, { storage } as never),
-        Effect.provideService(Callbacks, callbacks),
+        Effect.provideService(Callbacks, callbacksOf(name)),
         provideRuntime,
       ) as Effect.Effect<Shape>,
     );
@@ -88,6 +94,7 @@ export const inMemoryNamespace = <Shape, R1, R2>(
       openObject(name).storage.entries.set(key, value),
     names: () => [...objects.keys()],
     pendingJobs: () => jobs.size,
+    jobTimes: () => [...jobs.values()].map(({ scheduledAt }) => scheduledAt),
     runJobs,
   };
 };

@@ -25,6 +25,19 @@ test.each<[string, Partial<World>, object]>([
   ["a branch of this repository", {}, { isFork: false }],
   ["a fork", { headRepositoryId: 99 }, { isFork: true }],
   ["a fork that was deleted", { headRepositoryId: null }, { isFork: true }],
+  ["a person who opened it", { openedBy: "ana" }, { openedBy: "ana" }],
+  ["a bot that opened it", { openedBy: "renovate[bot]" }, { openedBy: "renovate[bot]" }],
+  ["a deleted account that opened it", { openedBy: null }, { openedBy: "(unknown)" }],
+  [
+    "an approval after a page of comments",
+    {
+      reviews: [
+        ...Array.from({ length: 100 }, (_, id) => ({ id, login: "ana", state: "COMMENTED" })),
+        { id: 100, login: "ben" },
+      ],
+    },
+    { approvals: [{ id: 100, login: "ben", isBot: false, canWrite: true }] },
+  ],
   [
     "a file whose changes GitHub can't count",
     { files: [{ filename: "logo.png", changes: 0 }] },
@@ -42,7 +55,33 @@ test.each<[string, Partial<World>, object]>([
     { commits: [...Array.from({ length: 100 }, () => "ana"), "ben"] },
     { authors: ["ana", "ben"] },
   ],
+  [
+    "an approval by a bot",
+    { reviews: [{ id: 1, login: "helper[bot]" }] },
+    { approvals: [{ login: "helper[bot]", isBot: true, canWrite: false }] },
+  ],
   ["every file listed", { changedFiles: 1 }, { hasUnlistedFiles: false }],
+  [
+    "more files than a comparison lists",
+    {
+      files: Array.from({ length: 301 }, (_, index) => ({
+        filename: `new/${index}.ts`,
+        previous_filename: `old/${index}.ts`,
+        changes: 0,
+      })),
+    },
+    { files: expect.toSatisfy(({ length }) => length === 301), hasUnlistedFiles: false },
+  ],
+  [
+    "more lines than a comparison counts",
+    {
+      files: [
+        { filename: "a.ts", changes: 20_000 },
+        { filename: "b.ts", changes: 5 },
+      ],
+    },
+    { files: [{ lines: Option.some(20_000) }, { lines: Option.some(5) }] },
+  ],
   ["too many files to list", { changedFiles: 3001 }, { hasUnlistedFiles: true }],
 ])(
   "recognises %s",

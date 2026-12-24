@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { GitHub } from "../../src/github/client.ts";
-import { loadPolicy } from "../../src/evaluation/policy_file.ts";
+import { parsePolicyFile } from "../../src/evaluation/policy_file.ts";
 import { effect } from "../support/effect.ts";
 import { INSTALLATION_ID, makeFakeGitHub, REPOSITORY, type World } from "../support/fake_github.ts";
 
@@ -16,7 +16,11 @@ rules:
 
 const loadPolicyWith = (changes: Partial<World>, installationId = INSTALLATION_ID) => {
   const github = makeFakeGitHub(changes);
-  const program = loadPolicy().pipe(
+  const program = Effect.gen(function* () {
+    const { getPullRequest } = yield* GitHub;
+    const { policyFile } = yield* getPullRequest(1);
+    return yield* parsePolicyFile(policyFile);
+  }).pipe(
     Effect.provide(GitHub.layer({ installationId, repository: REPOSITORY })),
     Effect.provide(github.layer),
   );
@@ -30,10 +34,7 @@ test(
     const { program, requests } = loadPolicyWith({ policy: POLICY });
 
     expect(yield* program).toMatchObject(Option.some({ mode: "observe" }));
-    expect(requests).toEqual([
-      "POST /app/installations/7/access_tokens",
-      "GET /repos/acme/app/contents/warpspeed.yml",
-    ]);
+    expect(requests).toEqual(["POST /app/installations/7/access_tokens", "POST /graphql"]);
   }),
 );
 
@@ -88,7 +89,13 @@ test.each<[string, Partial<World>, number, string]>([
     INSTALLATION_ID,
     "Checks permission approved (write)",
   ],
-  ["GitHub refuses", { policy: POLICY, outages: [0, 403] }, INSTALLATION_ID, "403 GET"],
+  ["GitHub refuses", { policy: POLICY, outages: [0, 403] }, INSTALLATION_ID, "403 POST"],
+  [
+    "GitHub cuts the policy short",
+    { policy: POLICY + "#".repeat(600_000) },
+    INSTALLATION_ID,
+    "warpspeed.yml is too large",
+  ],
   ["the App's ID is missing", { appId: "" }, INSTALLATION_ID, "GITHUB_APP_ID"],
   ["the App's key is broken", { privateKey: "secret" }, INSTALLATION_ID, "GITHUB_APP_PRIVATE_KEY"],
 ])(

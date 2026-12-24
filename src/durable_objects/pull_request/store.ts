@@ -2,11 +2,7 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
-import {
-  type GivenApproval,
-  type HistoryEvent,
-  isHistoryEvent,
-} from "../../evaluation/gather_facts.ts";
+import { type GivenApproval, type HistoryEvent, isHistoryEvent } from "../../evaluation/history.ts";
 import type { PublishedCheck } from "../../github/client.ts";
 import type { WebhookEvent } from "../../github/events.ts";
 import type { Decision, Facts } from "../../policy/decide_approval.ts";

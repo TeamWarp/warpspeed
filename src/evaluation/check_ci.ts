@@ -1,7 +1,13 @@
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import { type CheckRun, GitHub, type Status } from "../github/client.ts";
-import type { Revision } from "../policy/decide_approval.ts";
+import * as Match from "effect/Match";
+import {
+  type CheckRun,
+  GitHub,
+  type PullRequest,
+  type StatusCheck,
+  type StatusContext,
+} from "../github/client.ts";
 import type { Policy } from "../policy/schema.ts";
 interface ReportedCheck {
   readonly name: string;
@@ -14,23 +20,16 @@ export interface Ci {
 }
 
 type Progress = "passed" | "waiting" | "failed";
-const PASSING_CONCLUSIONS = ["success", "neutral", "skipped"];
+const PASSING_CONCLUSIONS = ["SUCCESS", "NEUTRAL", "SKIPPED"];
+const UNFINISHED_STATES = ["PENDING", "EXPECTED"];
 
-export const checkCi = Effect.fn("checkCi")(function* (policy: Policy, { base, head }: Revision) {
+export const checkCi = Effect.fn("checkCi")(function* (
+  policy: Policy,
+  { requiredChecks, checks }: Pick<PullRequest, "requiredChecks" | "checks">,
+) {
   const github = yield* GitHub;
-  const { required, checkRuns, statuses } = yield* Effect.all(
-    {
-      required: github.listRequiredChecks(base),
-      checkRuns: github.listCheckRuns(head),
-      statuses: github.listStatuses(head),
-    },
-    { concurrency: "unbounded" },
-  );
-  const prerequisites = prerequisiteChecks(required, github.checkName, policy);
-  const reported = [
-    ...Array.map(checkRuns, checkRunToReportedCheck),
-    ...Array.map(statuses, statusToReportedCheck),
-  ];
+  const prerequisites = prerequisiteChecks(requiredChecks, github.checkName, policy);
+  const reported = Array.map(checks, toReportedCheck);
   const prerequisitesWithProgress = (progress: Progress) =>
     Array.filter(prerequisites, (name) => progressOfCheck(name, reported) === progress);
 
@@ -48,17 +47,25 @@ const prerequisiteChecks = (
   { review }: Policy,
 ) => Array.difference(required, [ownCheck, ...review.ignore_checks]);
 
+const toReportedCheck = (check: StatusCheck): ReportedCheck =>
+  Match.value(check).pipe(
+    Match.discriminatorsExhaustive("__typename")({
+      CheckRun: checkRunToReportedCheck,
+      StatusContext: statusToReportedCheck,
+    }),
+  );
+
 const checkRunToReportedCheck = ({ name, status, conclusion }: CheckRun): ReportedCheck => {
-  if (status !== "completed") return { name, progress: "waiting" };
+  if (status !== "COMPLETED") return { name, progress: "waiting" };
 
   const isPassing = conclusion !== null && Array.contains(PASSING_CONCLUSIONS, conclusion);
   return { name, progress: isPassing ? "passed" : "failed" };
 };
 
-const statusToReportedCheck = ({ context, state }: Status): ReportedCheck => {
-  if (state === "pending") return { name: context, progress: "waiting" };
+const statusToReportedCheck = ({ context, state }: StatusContext): ReportedCheck => {
+  if (Array.contains(UNFINISHED_STATES, state)) return { name: context, progress: "waiting" };
 
-  return { name: context, progress: state === "success" ? "passed" : "failed" };
+  return { name: context, progress: state === "SUCCESS" ? "passed" : "failed" };
 };
 
 const progressOfCheck = (name: string, reported: ReadonlyArray<ReportedCheck>): Progress => {

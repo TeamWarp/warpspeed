@@ -1,0 +1,272 @@
+import * as Array from "effect/Array";
+import * as Data from "effect/Data";
+import * as Effect from "effect/Effect";
+import * as GraphQL from "effect/graphql/GraphQL";
+import * as GraphQLClient from "effect/graphql/GraphQLClient";
+import * as GraphQLGroup from "effect/graphql/GraphQLGroup";
+import * as GraphQLProtocol from "effect/graphql/GraphQLProtocol";
+import * as HttpClient from "effect/http/HttpClient";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as String from "effect/String";
+import * as Struct from "effect/Struct";
+import { POLICY_PATH } from "../policy/schema.ts";
+import { failWithGitHubError } from "./http.ts";
+
+export const makeGraphQlApi = Effect.fnUntraced(function* (
+  http: HttpClient.HttpClient,
+  repository: string,
+) {
+  const [owner, name = ""] = String.split(repository, "/");
+  const client = yield* GraphQLClient.make(GraphQLGroup.make(PullRequestQuery)).pipe(
+    Effect.provideServiceEffect(
+      GraphQLProtocol.GraphQLProtocol,
+      GraphQLProtocol.makeHttp({ url: "/graphql" }),
+    ),
+    Effect.provideService(HttpClient.HttpClient, http),
+  );
+
+  const getPullRequest = Effect.fn("GitHub.getPullRequest")(function* (pullRequestNumber: number) {
+    const pages = yield* Stream.paginate(FIRST_PAGE, (cursors) =>
+      client
+        .PullRequest({ owner, name, number: pullRequestNumber, ...cursors })
+        .pipe(Effect.map((page) => [[page], cursorsAfter(page, cursors)] as const)),
+    ).pipe(Stream.runCollect, Effect.catch(failWithGitHubError));
+
+    return yield* toPullRequest(pages);
+  });
+
+  return { getPullRequest };
+});
+
+export const hasPullRequestMoved = (before: Position, after: Position) =>
+  before.headRefOid !== after.headRefOid ||
+  before.baseRefName !== after.baseRefName ||
+  before.state !== after.state;
+
+/* Helpers */
+
+type PullRequestPage = GraphQL.Result<typeof PullRequestQuery>;
+
+type Cursors = Pick<
+  GraphQL.Variables<typeof PullRequestQuery>,
+  "reviewsAfter" | "checksAfter" | "rulesAfter"
+>;
+
+const FIRST_PAGE: Cursors = { reviewsAfter: null, checksAfter: null, rulesAfter: null };
+
+/** GitHub returns no cursor with an empty page, so a finished list keeps the one it ended on. */
+const cursorsAfter = (page: PullRequestPage, current: Cursors): Option.Option<Cursors> => {
+  const { reviews, checks, rules } = listsOn(page);
+  const hasMore = Array.some([reviews, checks, rules], ({ pageInfo }) => pageInfo.hasNextPage);
+  if (!hasMore) return Option.none();
+
+  return Option.some({
+    reviewsAfter: reviews.pageInfo.endCursor ?? current.reviewsAfter,
+    checksAfter: checks.pageInfo.endCursor ?? current.checksAfter,
+    rulesAfter: rules.pageInfo.endCursor ?? current.rulesAfter,
+  });
+};
+
+const toPullRequest = Effect.fnUntraced(function* (pages: ReadonlyArray<PullRequestPage>) {
+  const { id, policyFile, pullRequest } = Array.getUnsafe(pages, 0).repository;
+  const movedBetweenPages = Array.some(pages, ({ repository }) =>
+    hasPullRequestMoved(pullRequest, repository.pullRequest),
+  );
+  if (movedBetweenPages) return yield* new PullRequestMoved();
+
+  const lists = Array.map(pages, listsOn);
+  return {
+    ...Struct.pick(pullRequest, [
+      "state",
+      "isDraft",
+      "author",
+      "changedFiles",
+      "additions",
+      "deletions",
+      "headRefOid",
+      "baseRefName",
+    ]),
+    isFork: pullRequest.headRepository?.id !== id,
+    policyFile: Option.fromNullishOr(policyFile?.text),
+    reviews: Array.flatMap(lists, ({ reviews }) => reviews.nodes),
+    checks: Array.flatMap(lists, ({ checks }) => checks.nodes),
+    requiredChecks: Array.dedupe(
+      Array.flatMap(lists, ({ rules }) => Array.flatMap(rules.nodes, requiredChecksIn)),
+    ),
+  };
+});
+
+type Position = Pick<
+  PullRequestPage["repository"]["pullRequest"],
+  "headRefOid" | "baseRefName" | "state"
+>;
+
+const EMPTY_LIST = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } as const;
+
+const listsOn = ({ repository: { pullRequest } }: PullRequestPage) => ({
+  reviews: pullRequest.reviews ?? EMPTY_LIST,
+  checks: pullRequest.statusCheckRollup?.contexts ?? EMPTY_LIST,
+  rules: pullRequest.baseRef?.rules ?? EMPTY_LIST,
+});
+
+const requiredChecksIn = ({ parameters }: BranchRule) =>
+  Array.map(parameters?.requiredStatusChecks ?? [], ({ context }) => context);
+
+/* Schemas */
+
+const listOf = <Node extends Schema.Top>(node: Node) =>
+  Schema.Struct({
+    nodes: Schema.Array(node),
+    pageInfo: Schema.Struct({
+      hasNextPage: Schema.Boolean,
+      endCursor: Schema.NullOr(Schema.String),
+    }),
+  });
+
+/** GitHub cuts large files short, and a policy that's missing its last rules would allow too much. */
+const PolicyFile = Schema.Struct({
+  text: Schema.String,
+  isTruncated: Schema.Boolean.check(
+    Schema.makeFilter((isTruncated) => !isTruncated, { message: `${POLICY_PATH} is too large` }),
+  ),
+});
+
+const Account = Schema.Struct({ __typename: Schema.String, login: Schema.String });
+
+const Review = Schema.Struct({
+  fullDatabaseId: Schema.FiniteFromString,
+  state: Schema.String,
+  author: Schema.NullOr(Account),
+  commit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+  authorCanPushToRepository: Schema.Boolean,
+});
+
+const CheckRun = Schema.Struct({
+  __typename: Schema.Literal("CheckRun"),
+  name: Schema.String,
+  status: Schema.String,
+  conclusion: Schema.NullOr(Schema.String),
+});
+
+const StatusContext = Schema.Struct({
+  __typename: Schema.Literal("StatusContext"),
+  context: Schema.String,
+  state: Schema.String,
+});
+
+const StatusCheck = Schema.Union([CheckRun, StatusContext]);
+
+const BranchRule = Schema.Struct({
+  parameters: Schema.NullOr(
+    Schema.Struct({
+      requiredStatusChecks: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ context: Schema.String })),
+      ),
+    }),
+  ),
+});
+
+const PullRequestQuery = GraphQL.query("PullRequest", {
+  document: `
+    query PullRequest(
+      $owner: String!
+      $name: String!
+      $number: Int!
+      $reviewsAfter: String
+      $checksAfter: String
+      $rulesAfter: String
+    ) {
+      repository(owner: $owner, name: $name) {
+        id
+        policyFile: object(expression: "HEAD:${POLICY_PATH}") {
+          ... on Blob { text isTruncated }
+        }
+        pullRequest(number: $number) {
+          state
+          isDraft
+          changedFiles
+          additions
+          deletions
+          headRefOid
+          baseRefName
+          author { __typename login }
+          headRepository { id }
+          reviews(first: 100, after: $reviewsAfter) {
+            nodes {
+              fullDatabaseId
+              state
+              author { __typename login }
+              commit { oid }
+              authorCanPushToRepository
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+          statusCheckRollup {
+            contexts(first: 100, after: $checksAfter) {
+              nodes {
+                __typename
+                ... on CheckRun { name status conclusion }
+                ... on StatusContext { context state }
+              }
+              pageInfo { hasNextPage endCursor }
+            }
+          }
+          baseRef {
+            rules(first: 100, after: $rulesAfter) {
+              nodes {
+                parameters {
+                  ... on RequiredStatusChecksParameters { requiredStatusChecks { context } }
+                }
+              }
+              pageInfo { hasNextPage endCursor }
+            }
+          }
+        }
+      }
+    }
+  `,
+  variables: {
+    owner: Schema.String,
+    name: Schema.String,
+    number: Schema.Int,
+    reviewsAfter: Schema.NullOr(Schema.String),
+    checksAfter: Schema.NullOr(Schema.String),
+    rulesAfter: Schema.NullOr(Schema.String),
+  },
+  result: Schema.Struct({
+    repository: Schema.Struct({
+      id: Schema.String,
+      policyFile: Schema.NullOr(PolicyFile),
+      pullRequest: Schema.Struct({
+        state: Schema.Literals(["OPEN", "CLOSED", "MERGED"]),
+        isDraft: Schema.Boolean,
+        changedFiles: Schema.Int,
+        additions: Schema.Int,
+        deletions: Schema.Int,
+        headRefOid: Schema.String,
+        baseRefName: Schema.String,
+        author: Schema.NullOr(Account),
+        headRepository: Schema.NullOr(Schema.Struct({ id: Schema.String })),
+        reviews: Schema.NullOr(listOf(Review)),
+        statusCheckRollup: Schema.NullOr(Schema.Struct({ contexts: listOf(StatusCheck) })),
+        baseRef: Schema.NullOr(Schema.Struct({ rules: Schema.NullOr(listOf(BranchRule)) })),
+      }),
+    }),
+  }),
+});
+
+/* Errors */
+
+export class PullRequestMoved extends Data.TaggedError("PullRequestMoved") {}
+
+/* Types */
+
+type BranchRule = typeof BranchRule.Type;
+export type Account = typeof Account.Type;
+export type Review = typeof Review.Type;
+export type CheckRun = typeof CheckRun.Type;
+export type StatusContext = typeof StatusContext.Type;
+export type StatusCheck = typeof StatusCheck.Type;
+export type PullRequest = Effect.Success<ReturnType<typeof toPullRequest>>;

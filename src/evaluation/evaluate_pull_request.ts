@@ -1,5 +1,4 @@
 import * as Array from "effect/Array";
-import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { type Check, GitHub, type PullRequest } from "../github/client.ts";
@@ -12,8 +11,9 @@ import {
 import { type Policy, POLICY_PATH } from "../policy/schema.ts";
 import { checkCi } from "./check_ci.ts";
 import { describeDecision, describeUnusablePolicy } from "./describe_decision.ts";
-import { gatherFacts, type History } from "./gather_facts.ts";
-import { loadPolicy, reviewProposedPolicy } from "./policy_file.ts";
+import { gatherFacts } from "./gather_facts.ts";
+import type { History } from "./history.ts";
+import { parsePolicyFile, reviewProposedPolicy } from "./policy_file.ts";
 
 export interface Evaluation {
   readonly head: string;
@@ -27,36 +27,25 @@ export const evaluatePullRequest = Effect.fn("evaluatePullRequest")(function* (
 ) {
   const github = yield* GitHub;
   const pullRequest = yield* github.getPullRequest(pullRequestNumber);
-  if (pullRequest.state === "closed") return Option.none<Evaluation>();
+  if (pullRequest.state !== "OPEN") return Option.none<Evaluation>();
 
-  const evaluation = yield* loadAndApplyPolicy(pullRequestNumber, pullRequest, history);
-  yield* failIfPullRequestMoved(pullRequestNumber, pullRequest);
-
-  return evaluation;
+  return yield* loadAndApplyPolicy(pullRequestNumber, pullRequest, history);
 });
 
 /* Helpers */
 
 const loadAndApplyPolicy = Effect.fnUntraced(
   function* (pullRequestNumber: number, pullRequest: PullRequest, history: History) {
-    const { policy, facts } = yield* Effect.all(
-      {
-        policy: loadPolicy(),
-        // Without a policy we don't need the facts, so failing to read them shouldn't stop us.
-        facts: Effect.result(gatherFacts(pullRequestNumber, pullRequest, history)),
-      },
-      { concurrency: "unbounded" },
-    );
+    const policy = yield* parsePolicyFile(pullRequest.policyFile);
     if (Option.isNone(policy)) return Option.none<Evaluation>();
 
-    return Option.some(
-      yield* applyPolicyToPullRequest(policy.value, yield* Effect.fromResult(facts)),
-    );
+    const facts = yield* gatherFacts(pullRequestNumber, pullRequest, history);
+    return Option.some(yield* applyPolicyToPullRequest(policy.value, pullRequest, facts));
   },
   (effect, _, pullRequest) =>
     Effect.catchTag(effect, "InvalidPolicy", ({ message }) =>
       Effect.succeedSome<Evaluation>({
-        head: pullRequest.head.sha,
+        head: pullRequest.headRefOid,
         check: describeUnusablePolicy(message),
         outcome: Option.none(),
       }),
@@ -64,14 +53,14 @@ const loadAndApplyPolicy = Effect.fnUntraced(
 );
 
 const applyPolicyToPullRequest = Effect.fnUntraced(
-  function* (policy: Policy, facts: Facts) {
+  function* (policy: Policy, pullRequest: PullRequest, facts: Facts) {
     const decision = yield* decideApproval(policy, facts);
     const proposal = changesPolicy(facts)
-      ? yield* reviewProposedPolicy(facts.revision)
+      ? yield* reviewProposedPolicy(pullRequest)
       : Option.none();
     const needsReview =
       decision.status === "waiting" && (yield* qualifiesForAutomaticReview(policy, facts));
-    const ci = needsReview ? Option.some(yield* checkCi(policy, facts.revision)) : Option.none();
+    const ci = needsReview ? Option.some(yield* checkCi(policy, pullRequest)) : Option.none();
 
     return {
       head: facts.revision.head,
@@ -79,7 +68,7 @@ const applyPolicyToPullRequest = Effect.fnUntraced(
       outcome: Option.some({ facts, decision }),
     } satisfies Evaluation;
   },
-  (effect, policy, facts) =>
+  (effect, policy, _, facts) =>
     Effect.catchTag(effect, "TeamNotFound", ({ message }) =>
       Effect.succeed<Evaluation>({
         head: facts.revision.head,
@@ -93,21 +82,3 @@ const applyPolicyToPullRequest = Effect.fnUntraced(
 );
 
 const changesPolicy = ({ files }: Facts) => Array.some(files, ({ path }) => path === POLICY_PATH);
-
-const failIfPullRequestMoved = Effect.fnUntraced(function* (
-  pullRequestNumber: number,
-  before: PullRequest,
-) {
-  const github = yield* GitHub;
-  const after = yield* github.getPullRequest(pullRequestNumber);
-  const hasMoved =
-    before.head.sha !== after.head.sha ||
-    before.base.ref !== after.base.ref ||
-    before.state !== after.state;
-
-  if (hasMoved) return yield* new PullRequestMoved();
-});
-
-/* Errors */
-
-class PullRequestMoved extends Data.TaggedError("PullRequestMoved") {}

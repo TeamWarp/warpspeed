@@ -3,45 +3,12 @@ import * as Effect from "effect/Effect";
 import { pipe } from "effect/Function";
 import * as HashMap from "effect/HashMap";
 import * as Match from "effect/Match";
+import * as Number from "effect/Number";
 import * as Option from "effect/Option";
 import type * as GitHubApi from "../github/client.ts";
-import { GitHub } from "../github/client.ts";
-import type { WebhookEvent } from "../github/events.ts";
+import { GitHub, hasPullRequestMoved, PullRequestMoved } from "../github/client.ts";
 import type { Approval, ChangedFile, Facts, Revision } from "../policy/decide_approval.ts";
-
-const UNKNOWN_AUTHOR = "(unknown)";
-const GITHUB_WEB_COMMITTER = "web-flow";
-
-const IS_KEPT_IN_HISTORY = {
-  pull_request: true,
-  pull_request_review: true,
-  merge_group: false,
-  check_suite: false,
-  status: false,
-} as const satisfies Record<WebhookEvent["name"], boolean>;
-
-type HistoryEventName = {
-  [Name in keyof typeof IS_KEPT_IN_HISTORY]: (typeof IS_KEPT_IN_HISTORY)[Name] extends true
-    ? Name
-    : never;
-}[keyof typeof IS_KEPT_IN_HISTORY];
-
-export type HistoryEvent = Extract<WebhookEvent, { readonly name: HistoryEventName }>;
-
-export interface GivenApproval {
-  readonly id: number;
-  readonly revision: Revision;
-  readonly rules: ReadonlyArray<string>;
-}
-
-export interface History {
-  readonly events: ReadonlyArray<HistoryEvent>;
-  readonly authors: ReadonlyArray<string>;
-  readonly approvals: ReadonlyArray<GivenApproval>;
-}
-
-export const isHistoryEvent = (event: WebhookEvent): event is HistoryEvent =>
-  IS_KEPT_IN_HISTORY[event.name];
+import type { History, HistoryEvent } from "./history.ts";
 
 export const gatherFacts = Effect.fn("gatherFacts")(function* (
   pullRequestNumber: number,
@@ -49,39 +16,68 @@ export const gatherFacts = Effect.fn("gatherFacts")(function* (
   history: History,
 ) {
   const github = yield* GitHub;
-  const { files, comparison, reviews } = yield* Effect.all(
-    {
-      files: github.listChangedFiles(pullRequestNumber),
-      comparison: github.compareCommits(pullRequest.base.ref, pullRequest.head.sha),
-      reviews: github.listReviews(pullRequestNumber),
-    },
-    { concurrency: "unbounded" },
-  );
+  const { baseRefName, headRefOid } = pullRequest;
+  const comparison = yield* github.compareCommits(baseRefName, headRefOid);
+  const files = yield* listEveryChangedFile(pullRequestNumber, pullRequest, comparison.files);
   const revision: Revision = {
-    base: pullRequest.base.ref,
+    base: baseRefName,
     mergeBase: comparison.mergeBase,
-    head: pullRequest.head.sha,
+    head: headRefOid,
   };
-  const approvals = yield* Effect.forEach(
-    standingApprovals(reviews),
-    (review) => toApproval(review, revision, history),
-    { concurrency: "unbounded" },
-  );
 
   return {
     revision,
-    isDraft: pullRequest.draft,
-    isFork: pullRequest.head.repo?.id !== pullRequest.base.repo.id,
-    openedBy: pullRequest.user.login,
+    isDraft: pullRequest.isDraft,
+    isFork: pullRequest.isFork,
+    openedBy: pullRequest.author ? loginOf(pullRequest.author) : UNKNOWN_AUTHOR,
     authors: findAuthors(comparison.commits, history),
     files: Array.map(files, toChangedFile),
-    hasUnlistedFiles: files.length < pullRequest.changed_files,
-    approvals,
+    hasUnlistedFiles: files.length < pullRequest.changedFiles,
+    approvals: Array.map(standingApprovals(pullRequest.reviews), (review) =>
+      toApproval(review, revision, history),
+    ),
     review: Option.none(),
   } satisfies Facts;
 });
 
 /* Helpers */
+
+const UNKNOWN_AUTHOR = "(unknown)";
+const GITHUB_WEB_COMMITTER = "web-flow";
+
+/**
+ * A comparison is tied to one commit but leaves things out of very large changes. The pull request's
+ * own list goes further, but it follows new pushes, so we check that nothing was pushed meanwhile.
+ */
+const listEveryChangedFile = Effect.fnUntraced(function* (
+  pullRequestNumber: number,
+  pullRequest: GitHubApi.PullRequest,
+  comparedFiles: ReadonlyArray<GitHubApi.ChangedFile>,
+) {
+  if (coversWholeChange(comparedFiles, pullRequest)) return comparedFiles;
+
+  const github = yield* GitHub;
+  const files = yield* github.listChangedFiles(pullRequestNumber);
+  const current = yield* github.getPullRequest(pullRequestNumber);
+  if (hasPullRequestMoved(pullRequest, current)) return yield* new PullRequestMoved();
+
+  return files;
+});
+
+const coversWholeChange = (
+  files: ReadonlyArray<GitHubApi.ChangedFile>,
+  { changedFiles, additions, deletions }: GitHubApi.PullRequest,
+) => {
+  const countedLines = Number.sumAll(Array.map(files, ({ changes }) => changes));
+
+  return files.length >= changedFiles && countedLines >= additions + deletions;
+};
+
+const isBot = ({ __typename }: GitHubApi.Account) => __typename === "Bot";
+
+/** GraphQL leaves out the "[bot]" that webhooks, commits and policies have. */
+const loginOf = (account: GitHubApi.Account) =>
+  isBot(account) ? `${account.login}[bot]` : account.login;
 
 const findAuthors = (commits: ReadonlyArray<GitHubApi.Commit>, { events, authors }: History) => {
   const committers = Array.flatMap(commits, ({ author, committer }) => [
@@ -116,39 +112,42 @@ const standingApprovals = (reviews: ReadonlyArray<GitHubApi.Review>) =>
   pipe(
     reviews,
     Array.filter(({ state }) => state !== "COMMENTED" && state !== "PENDING"),
-    Array.flatMap(({ user, ...review }) =>
-      user ? [[user.login, { ...review, user }] as const] : [],
+    Array.flatMap(({ author, ...review }) =>
+      author ? [[loginOf(author), { ...review, author }] as const] : [],
     ),
     HashMap.fromIterable,
     HashMap.toValues,
     Array.filter(({ state }) => state === "APPROVED"),
   );
 
-const toApproval = Effect.fnUntraced(function* (
-  { id, user, commit_id }: ReturnType<typeof standingApprovals>[number],
+const toApproval = (
+  {
+    fullDatabaseId: id,
+    author,
+    commit,
+    authorCanPushToRepository,
+  }: ReturnType<typeof standingApprovals>[number],
   revision: Revision,
   { events, approvals }: History,
-) {
-  const github = yield* GitHub;
-  const isBot = user.type === "Bot";
+): Approval => {
   const given = Array.findFirst(approvals, (approval) => approval.id === id);
 
   return {
     id,
-    login: user.login,
-    isBot,
-    canWrite: !isBot && (yield* github.canWrite(user.login)),
+    login: loginOf(author),
+    isBot: isBot(author),
+    canWrite: !isBot(author) && authorCanPushToRepository,
     revision: Option.match(given, {
-      onNone: () => revisionWhenApproved(id, commit_id, revision, events),
+      onNone: () => revisionWhenApproved(id, commit?.oid, revision, events),
       onSome: (approval) => approval.revision,
     }),
     rulesWhenGiven: Option.match(given, { onNone: () => [], onSome: ({ rules }) => rules }),
-  } satisfies Approval;
-});
+  };
+};
 
 const revisionWhenApproved = (
   reviewId: number,
-  commit: string | null,
+  commit: string | undefined,
   current: Revision,
   events: ReadonlyArray<HistoryEvent>,
 ): Revision => {

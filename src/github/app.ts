@@ -5,13 +5,16 @@ import * as KeyFormat from "effect/crypto/KeyFormat";
 import * as Signature from "effect/crypto/Signature";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as HashMap from "effect/HashMap";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Jwt from "effect/jose/Jwt";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { type GitHubError, gitHubHttpClient, toGitHubError } from "./http.ts";
+import { failWithGitHubError, type GitHubError, gitHubHttpClient } from "./http.ts";
 
 const RS256 = Signature.rsaPkcs1v15({ hash: Digest.sha256, modulusLength: 2048 });
 
@@ -34,12 +37,15 @@ const requiredPermission = <const Levels extends ReadonlyArray<string>>(
 
 const AccessToken = Schema.Struct({
   token: Schema.RedactedFromValue(Schema.String),
+  expires_at: Schema.DateTimeUtcFromString,
   permissions: Schema.Struct({
     contents: requiredPermission("Contents", ["read", "write"]),
     checks: requiredPermission("Checks", ["write"]),
     statuses: requiredPermission("Commit statuses", ["read", "write"]),
   }),
 });
+
+type AccessToken = typeof AccessToken.Type;
 
 export class GitHubApp extends Context.Service<
   GitHubApp,
@@ -54,11 +60,13 @@ export class GitHubApp extends Context.Service<
       const privateKey = yield* Config.schema(PrivateKey, "GITHUB_APP_PRIVATE_KEY");
       const signature = yield* Signature.Signature;
       const http = yield* gitHubHttpClient;
+      const savedTokens = yield* Ref.make(HashMap.empty<number, AccessToken>());
 
-      const tokenFor = Effect.fn("GitHubApp.tokenFor")(
+      const requestToken = Effect.fn("GitHubApp.requestToken")(
         function* (installationId: number) {
           const jwt = yield* signJwt(appId, privateKey);
-          const { token } = yield* HttpClientRequest.post(
+
+          return yield* HttpClientRequest.post(
             `/app/installations/${installationId}/access_tokens`,
           ).pipe(
             HttpClientRequest.acceptJson,
@@ -67,12 +75,22 @@ export class GitHubApp extends Context.Service<
             Effect.flatMap(HttpClientResponse.filterStatusOk),
             Effect.flatMap(HttpClientResponse.schemaBodyJson(AccessToken, { errors: "all" })),
           );
-
-          return token;
         },
         Effect.provideService(Signature.Signature, signature),
-        Effect.mapError(toGitHubError),
+        Effect.catch(failWithGitHubError),
       );
+
+      const tokenFor = Effect.fn("GitHubApp.tokenFor")(function* (installationId: number) {
+        const saved = HashMap.get(yield* Ref.get(savedTokens), installationId);
+        if (Option.isSome(saved) && (yield* tokenOutlastsEvaluation(saved.value))) {
+          return saved.value.token;
+        }
+
+        const accessToken = yield* requestToken(installationId);
+        yield* Ref.update(savedTokens, HashMap.set(installationId, accessToken));
+
+        return accessToken.token;
+      });
 
       return GitHubApp.of({ tokenFor });
     }),
@@ -80,6 +98,9 @@ export class GitHubApp extends Context.Service<
 }
 
 /* Helpers */
+
+const tokenOutlastsEvaluation = ({ expires_at }: AccessToken) =>
+  DateTime.isFuture(DateTime.subtract(expires_at, { minutes: 5 }));
 
 const signJwt = Effect.fnUntraced(function* (appId: string, key: Signature.PrivateKey) {
   const now = yield* DateTime.now;

@@ -76,7 +76,7 @@ const makePullRequestWorld = Effect.fnUntraced(function* (changes: Partial<World
 const titleOn = (
   github: { checks: () => ReadonlyArray<{ commit: string; title: string }> },
   commit: string,
-) => github.checks().find((check) => check.commit === commit)?.title;
+) => github.checks().findLast((check) => check.commit === commit)?.title;
 
 const APPROVED = "Approved";
 const WAITING = "Waiting for approval from anyone who isn't an author";
@@ -143,17 +143,14 @@ describe("the check", () => {
   test.each<[string, Partial<World>]>([
     ["the pull request is closed", { state: "closed" }],
     ["the repository has no policy", { policy: undefined }],
-    [
-      "the repository has no policy, and its pull request can't be read",
-      { policy: undefined, outages: [0, 0, 0, 403] },
-    ],
   ])(
-    "isn't written when %s",
+    "isn't written, and nothing else is read, when %s",
     effect(function* (_, changes) {
       const { github, openPullRequest } = yield* makePullRequestWorld(changes);
       yield* openPullRequest;
 
       expect(github.checks()).toEqual([]);
+      expect(github.requests).toEqual(["POST /app/installations/7/access_tokens", "POST /graphql"]);
     }),
   );
 
@@ -319,6 +316,11 @@ rules:
       "Waiting for CI",
     ],
     [
+      "is expected but hasn't reported",
+      { statuses: [{ context: "Vercel – app", state: "expected" }] },
+      "Waiting for CI",
+    ],
+    [
       "has a broken status",
       { statuses: [{ context: "Vercel – app", state: "error" }] },
       "CI failed",
@@ -363,7 +365,6 @@ rules:
       yield* openPullRequest;
 
       expect(titleOn(github, "h1")).toBe(title);
-      expect(github.requests.filter((request) => request.includes("/commits/"))).toEqual([]);
     }),
   );
 
@@ -464,12 +465,22 @@ describe("an earlier approval", () => {
     }),
   );
 
-  test.each<[string, Partial<World>, Partial<World>]>([
-    ["pushed", {}, { head: "h2" }],
-    ["brought in by a new target branch", { base: "dev-branch" }, { base: "main" }],
+  const tooManyFilesToCompare = Array.from({ length: 301 }, (_, index) => ({
+    filename: `src/${index}.ts`,
+  }));
+
+  test.each<[string, Partial<World>, Partial<World>, string]>([
+    ["pushed", {}, { head: "h2" }, "/compare/"],
+    ["brought in by a new target branch", { base: "dev-branch" }, { base: "main" }, "/compare/"],
+    [
+      "pushed to a very large change",
+      { files: tooManyFilesToCompare },
+      { head: "h2" },
+      "/pulls/1/files",
+    ],
   ])(
     "is never recorded against files %s while we were reading",
-    effect(function* (_, before, meanwhile) {
+    effect(function* (_, before, meanwhile, interruptedRequest) {
       const {
         world,
         github,
@@ -482,7 +493,7 @@ describe("an earlier approval", () => {
       yield* openPullRequest;
       yield* approvePullRequest(1, "pat");
       world.beforeEach = (request) => {
-        if (!request.endsWith("/files")) return;
+        if (!request.includes(interruptedRequest)) return;
         Object.assign(world, meanwhile, { files: [{ filename: "payments/refund.ts" }] });
         world.beforeEach = () => {};
       };
@@ -549,8 +560,8 @@ describe("facts from GitHub", () => {
       { reviews: [review, { ...review, id: 2, state: "CHANGES_REQUESTED" }] },
       WAITING,
     ],
-    ["an approval by a bot", { reviews: [{ ...review, type: "Bot" }] }, WAITING],
-    ["an approval by a deleted user", { reviews: [{ id: 1, login: "deleted-user" }] }, WAITING],
+    ["an approval by a bot", { reviews: [{ id: 1, login: "helper[bot]" }] }, WAITING],
+    ["an approval by a deleted user", { reviews: [{ id: 1, login: null }] }, WAITING],
     ["an approval without write access", { reviews: [review], readers: ["ana"] }, WAITING],
     [
       "a file on the second page",

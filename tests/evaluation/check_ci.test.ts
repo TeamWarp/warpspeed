@@ -24,12 +24,12 @@ const checksWith = Effect.fnUntraced(
         rules: [{ name: "Every change", paths: ["**"] }],
       }),
     );
-    const { waiting } = yield* checkCi(policy, { base: "main", mergeBase: "m1", head: "h1" });
+    const { waiting } = yield* checkCi(policy, { requiredChecks: REQUIRED, checks: [] });
 
     return waiting;
   },
   Effect.provide(GitHub.layer({ installationId: INSTALLATION_ID, repository: REPOSITORY })),
-  Effect.provide(makeFakeGitHub({ requiredChecks: REQUIRED }).layer),
+  Effect.provide(makeFakeGitHub().layer),
 );
 
 test.each<[string, object, ReadonlyArray<string>]>([
