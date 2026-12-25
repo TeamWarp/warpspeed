@@ -15,6 +15,7 @@ import { decodeEvent, isHandledEvent, type WebhookEvent } from "../github/events
 import { PullRequestLive } from "../durable_objects/pull_request/service.ts";
 import { RepositoryLive } from "../durable_objects/repository/service.ts";
 import { TelemetryLive } from "../telemetry.ts";
+import { ReviewWorkflowLive } from "../workflows/review/steps.ts";
 import { makeRouteEvent } from "./route_event.ts";
 
 export default class Api extends Cloudflare.Worker<Api>()(
@@ -44,7 +45,14 @@ export default class Api extends Cloudflare.Worker<Api>()(
         ),
       ),
     };
-  }).pipe(Effect.provide(Layer.mergeAll(PullRequestLive, RepositoryLive, TelemetryLive))),
+  }).pipe(
+    Effect.provide(
+      ReviewWorkflowLive.pipe(
+        Layer.provideMerge(Layer.mergeAll(PullRequestLive, RepositoryLive, TelemetryLive)),
+        Layer.provideMerge(Cloudflare.Workflows.NativeEngine),
+      ),
+    ),
+  ),
 ) {}
 
 /* Helpers */

@@ -9,7 +9,7 @@ import {
   qualifiesForAutomaticReview,
 } from "../policy/decide_approval.ts";
 import { type Policy, POLICY_PATH } from "../policy/schema.ts";
-import { checkCi } from "./check_ci.ts";
+import { checkCi, hasCiPassed } from "./check_ci.ts";
 import { describeDecision, describeUnusablePolicy } from "./describe_decision.ts";
 import { gatherFacts } from "./gather_facts.ts";
 import type { History } from "./history.ts";
@@ -18,7 +18,11 @@ import { parsePolicyFile, reviewProposedPolicy } from "./policy_file.ts";
 export interface Evaluation {
   readonly head: string;
   readonly check: Check;
-  readonly outcome: Option.Option<{ readonly facts: Facts; readonly decision: Decision }>;
+  readonly outcome: Option.Option<{
+    readonly facts: Facts;
+    readonly decision: Decision;
+    readonly isReadyForReview: boolean;
+  }>;
 }
 
 export const evaluatePullRequest = Effect.fn("evaluatePullRequest")(function* (
@@ -65,7 +69,7 @@ const applyPolicyToPullRequest = Effect.fnUntraced(
     return {
       head: facts.revision.head,
       check: describeDecision(decision, policy.mode, proposal, ci),
-      outcome: Option.some({ facts, decision }),
+      outcome: Option.some({ facts, decision, isReadyForReview: Option.exists(ci, hasCiPassed) }),
     } satisfies Evaluation;
   },
   (effect, policy, _, facts) =>

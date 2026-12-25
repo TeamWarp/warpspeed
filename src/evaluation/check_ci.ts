@@ -39,6 +39,9 @@ export const checkCi = Effect.fn("checkCi")(function* (
   } satisfies Ci;
 });
 
+export const hasCiPassed = ({ failed, waiting }: Ci) =>
+  Array.isReadonlyArrayEmpty(failed) && Array.isReadonlyArrayEmpty(waiting);
+
 /* Helpers */
 
 const prerequisiteChecks = (

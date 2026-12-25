@@ -3,7 +3,9 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import { Callbacks } from "alchemy/Callback";
 import { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import { WorkflowEngine } from "effect/workflow";
 
 const makeStorage = () => {
   const database = new Database(":memory:");
@@ -62,6 +64,19 @@ const makeScheduler = () => {
 };
 
 export const provideRuntime = Effect.provideService(RuntimeContext, {} as never);
+
+/** Waits for each run it starts, so a test sees everything the run did. */
+export const inMemoryWorkflowEngine = Layer.effect(
+  WorkflowEngine.WorkflowEngine,
+  Effect.map(WorkflowEngine.WorkflowEngine, (engine) => ({
+    ...engine,
+    execute: ((workflow, options) =>
+      Effect.as(
+        engine.execute(workflow, { ...options, discard: false }),
+        options.executionId,
+      )) as typeof engine.execute,
+  })),
+).pipe(Layer.provide(WorkflowEngine.layerMemory));
 
 export const inMemoryNamespace = <Shape, R1, R2>(
   make: Effect.Effect<Effect.Effect<Shape, never, R1>, never, R2>,

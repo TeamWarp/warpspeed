@@ -219,7 +219,7 @@ const matchesAnyPattern = (patterns: ReadonlyArray<string>) => {
 
 /* Schemas */
 
-const Revision = Schema.Struct({
+export const Revision = Schema.Struct({
   base: Schema.String,
   mergeBase: Schema.String,
   head: Schema.String,

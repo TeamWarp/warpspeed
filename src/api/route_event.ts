@@ -2,7 +2,7 @@ import type * as Cloudflare from "@alchemy.run/cloudflare";
 import type { RuntimeContext } from "alchemy/RuntimeContext";
 import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
-import { PullRequest } from "../durable_objects/pull_request/service.ts";
+import { PullRequest, pullRequestObjectName } from "../durable_objects/pull_request/service.ts";
 import { Repository } from "../durable_objects/repository/service.ts";
 import { queuedPullRequestNumber, type WebhookEvent } from "../github/events.ts";
 
@@ -23,7 +23,7 @@ export const makeRouteEvent = Effect.gen(function* () {
       pullRequestNumbers,
       (pullRequestNumber) =>
         pullRequestObjects
-          .getByName(`${repositoryId}/${pullRequestNumber}`)
+          .getByName(pullRequestObjectName(repositoryId, pullRequestNumber))
           .receiveEvent(pullRequestNumber, event),
       { concurrency: "unbounded", discard: true },
     );

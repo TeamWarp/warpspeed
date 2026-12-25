@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import * as ErrorReporter from "effect/ErrorReporter";
 import * as TestClock from "effect/testing/TestClock";
-import { effect, effectAt } from "../support/effect.ts";
+import { effect, effectAt, errorsReportedDuring } from "../support/effect.ts";
 import type { World } from "../support/fake_github.ts";
 import { makeWorld } from "../support/world.ts";
 
@@ -31,14 +30,6 @@ const makePullRequestWorld = Effect.fnUntraced(function* (changes: Partial<World
   });
 
   return { github, pullRequests, receiveEvent, requestsDuring };
-});
-
-const errorsReportedDuring = Effect.fnUntraced(function* (run: Effect.Effect<unknown>) {
-  const reported: Array<unknown> = [];
-  const reporter = ErrorReporter.make(({ error }) => void reported.push(error));
-  yield* Effect.exit(run).pipe(Effect.provide(ErrorReporter.layer([reporter])));
-
-  return reported;
 });
 
 const NOON = new Date("2026-01-01T12:00:00Z");

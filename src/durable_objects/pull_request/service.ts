@@ -8,22 +8,31 @@ import type * as HttpClient from "effect/http/HttpClient";
 import * as Layer from "effect/Layer";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import { evaluatePullRequest } from "../../evaluation/evaluate_pull_request.ts";
+import { WorkflowEngine } from "effect/workflow";
+import { type Evaluation, evaluatePullRequest } from "../../evaluation/evaluate_pull_request.ts";
 import { isHistoryEvent } from "../../evaluation/history.ts";
 import { GitHubApp } from "../../github/app.ts";
 import { type Check, GitHub, type RepositoryAccess } from "../../github/client.ts";
 import type { WebhookEvent } from "../../github/events.ts";
 import { Teams } from "../../policy/teams.ts";
+import {
+  type ReviewOutcome,
+  type ReviewRequest,
+  ReviewWorkflow,
+} from "../../workflows/review/index.ts";
 import { makeStore } from "./store.ts";
 
 interface Target extends RepositoryAccess {
+  readonly repositoryId: number;
   readonly pullRequestNumber: number;
   readonly queuedCommit: string | null;
 }
 
 export const makePullRequest = Effect.gen(function* () {
   const store = yield* makeStore;
-  const externalServices = yield* Effect.context<GitHubApp | HttpClient.HttpClient>();
+  const externalServices = yield* Effect.context<
+    GitHubApp | HttpClient.HttpClient | WorkflowEngine.WorkflowEngine
+  >();
 
   return Effect.gen(function* () {
     
@@ -44,6 +53,7 @@ export const makePullRequest = Effect.gen(function* () {
           yield* scheduleEvaluation(
             {
               installationId: installation.id,
+              repositoryId: repository.id,
               repository: repository.full_name,
               pullRequestNumber,
               queuedCommit: findQueuedCommit(event),
@@ -54,12 +64,27 @@ export const makePullRequest = Effect.gen(function* () {
       );
     }, Effect.orDie);
 
+    const receiveReview = Effect.fn("PullRequest.receiveReview")(function* (
+      { repository, pullRequestNumber, revision }: ReviewRequest,
+      outcome: ReviewOutcome,
+    ) {
+      const attributes = {
+        "github.repository": repository,
+        "github.pull_request": pullRequestNumber,
+        "github.commit": revision.head,
+        "warpspeed.review_outcome": outcome,
+      };
+      yield* Effect.annotateCurrentSpan(attributes);
+      yield* Effect.log("Review finished").pipe(Effect.annotateLogs(attributes));
+    });
+
     /* Private */
 
     const evaluationJob: Alchemy.Callback<Target> = yield* Alchemy.makeCallback(
       "evaluate",
       (target: Target) =>
         evaluateAndPublishCheck(target).pipe(
+          Effect.flatMap((outcome) => startReviewIfReady(target, outcome)),
           Effect.provide(Teams.layer.pipe(Layer.provideMerge(GitHub.layer(target)))),
           Effect.provideContext(externalServices),
           Effect.catchTag("GitHubRateLimitError", ({ wait }) => waitOutRateLimit(target, wait)),
@@ -103,7 +128,7 @@ export const makePullRequest = Effect.gen(function* () {
         Effect.flatMap((history) => evaluatePullRequest(pullRequestNumber, history)),
         Effect.retry({ while: ({ _tag }) => _tag === "PullRequestMoved", times: 3 }),
       );
-      if (Option.isNone(evaluation)) return;
+      if (Option.isNone(evaluation)) return Option.none();
 
       const { head, outcome } = evaluation.value;
       const commit = queuedCommit ?? head;
@@ -122,6 +147,8 @@ export const makePullRequest = Effect.gen(function* () {
       };
       yield* Effect.annotateCurrentSpan(attributes);
       yield* Effect.log("Pull request evaluated").pipe(Effect.annotateLogs(attributes));
+
+      return outcome;
     });
 
     const publishCheckIfChanged = Effect.fnUntraced(function* (commit: string, check: Check) {
@@ -133,7 +160,19 @@ export const makePullRequest = Effect.gen(function* () {
       yield* store.recordCheck(commit, published);
     });
 
-    return { receiveEvent };
+    const startReviewIfReady = Effect.fnUntraced(function* (
+      { repositoryId, repository, pullRequestNumber }: Target,
+      outcome: Evaluation["outcome"],
+    ) {
+      if (Option.isNone(outcome) || !outcome.value.isReadyForReview) return;
+
+      yield* ReviewWorkflow.execute(
+        { repositoryId, repository, pullRequestNumber, revision: outcome.value.facts.revision },
+        { discard: true },
+      );
+    });
+
+    return { receiveEvent, receiveReview };
   });
 });
 
@@ -153,6 +192,9 @@ const findQueuedCommit = (event: WebhookEvent): string | null =>
 /** The merge queue holds everyone up until a pending check finishes. */
 const refuseIfPending = (check: Check): Check =>
   check.state === "pending" ? { ...check, state: "action_required" } : check;
+
+export const pullRequestObjectName = (repositoryId: number, pullRequestNumber: number) =>
+  `${repositoryId}/${pullRequestNumber}`;
 
 /* Logistics */
 
