@@ -70,7 +70,7 @@ const haveUniqueNames = (rules: ReadonlyArray<Rule>) =>
 const Policy = Schema.Struct({
   version: Schema.Literal(1),
   mode: Schema.Literals(["observe", "enforce"]),
-  review: Schema.Struct({
+  review_policy: Schema.Struct({
     run: Schema.Literals(["once", "every_push", "manual"]),
     drafts: OffByDefault,
     branches: Schema.optionalKey(Schema.NonEmptyArray(Pattern)),

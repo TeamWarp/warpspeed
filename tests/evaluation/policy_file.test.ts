@@ -9,7 +9,7 @@ import { INSTALLATION_ID, makeFakeGitHub, REPOSITORY, type World } from "../supp
 const POLICY = `
 version: 1
 mode: observe
-review: { run: once }
+review_policy: { run: once }
 rules:
   - { name: Every change, paths: ["**"] }
 `;

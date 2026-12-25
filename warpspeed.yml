@@ -1,7 +1,7 @@
 version: 1
 mode: observe
 
-review:
+review_policy:
   run: manual
 
 rules:

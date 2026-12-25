@@ -2,10 +2,11 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Option from "effect/Option";
 import { type GivenApproval, type HistoryEvent, isHistoryEvent } from "../../evaluation/history.ts";
 import type { PublishedCheck } from "../../github/client.ts";
 import type { WebhookEvent } from "../../github/events.ts";
-import type { Decision, Facts } from "../../policy/decide_approval.ts";
+import type { Decision, Facts, Review } from "../../policy/decide_approval.ts";
 import type { ReviewOutcome, ReviewRequest } from "../../workflows/review/index.ts";
 
 export const makeStore = Effect.gen(function* () {
@@ -14,11 +15,12 @@ export const makeStore = Effect.gen(function* () {
   const recordEvent = (event: HistoryEvent) => storage.put(`event:${event.delivery}`, event);
 
   const readHistory = Effect.gen(function* () {
-    const { events, authors, approvals } = yield* Effect.all(
+    const { events, authors, approvals, review } = yield* Effect.all(
       {
         events: storage.list<WebhookEvent>({ prefix: "event:" }),
         authors: storage.get<ReadonlyArray<string>>("authors"),
         approvals: storage.list<GivenApproval>({ prefix: "approval:" }),
+        review: findReview,
       },
       { concurrency: "unbounded" },
     );
@@ -27,6 +29,7 @@ export const makeStore = Effect.gen(function* () {
       events: Array.filter(Array.fromIterable(events.values()), isHistoryEvent),
       authors: authors ?? [],
       approvals: Array.fromIterable(approvals.values()),
+      review: Option.flatMap(Option.fromNullishOr(review), toFinishedReview),
     };
   });
 
@@ -53,6 +56,8 @@ export const makeStore = Effect.gen(function* () {
 
   const recordReview = (review: SavedReview) => storage.put("review", review);
 
+  const deleteReview = storage.delete("review");
+
   return {
     transaction: storage.transaction,
     recordEvent,
@@ -62,8 +67,14 @@ export const makeStore = Effect.gen(function* () {
     recordCheck,
     findReview,
     recordReview,
+    deleteReview,
   };
 });
+
+/* Helpers */
+
+const toFinishedReview = ({ request, outcome }: SavedReview): Option.Option<Review> =>
+  outcome === null ? Option.none() : Option.some({ revision: request.revision, outcome });
 
 /* Types */
 

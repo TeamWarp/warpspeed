@@ -21,6 +21,7 @@ export interface Evaluation {
   readonly outcome: Option.Option<{
     readonly facts: Facts;
     readonly decision: Decision;
+    readonly needsReview: boolean;
     readonly isReadyForReview: boolean;
   }>;
 }
@@ -69,7 +70,12 @@ const applyPolicyToPullRequest = Effect.fnUntraced(
     return {
       head: facts.revision.head,
       check: describeDecision(decision, policy.mode, proposal, ci),
-      outcome: Option.some({ facts, decision, isReadyForReview: Option.exists(ci, hasCiPassed) }),
+      outcome: Option.some({
+        facts,
+        decision,
+        needsReview,
+        isReadyForReview: Option.exists(ci, hasCiPassed),
+      }),
     } satisfies Evaluation;
   },
   (effect, policy, _, facts) =>

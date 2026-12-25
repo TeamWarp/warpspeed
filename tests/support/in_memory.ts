@@ -2,6 +2,8 @@ import { Database, type SQLQueryBindings } from "bun:sqlite";
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import { Callbacks } from "alchemy/Callback";
 import { RuntimeContext } from "alchemy/RuntimeContext";
+import * as Clock from "effect/Clock";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -16,6 +18,7 @@ const makeStorage = () => {
     get: (key: string) => Effect.sync(() => entries.get(key)),
     put: (key: string, value: unknown) =>
       Effect.sync(() => void entries.set(key, structuredClone(value))),
+    delete: (key: string) => Effect.sync(() => entries.delete(key)),
     list: ({ prefix }: { prefix: string }) =>
       Effect.sync(() => new Map([...entries].filter(([key]) => key.startsWith(prefix)).sort())),
     transaction: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
@@ -32,8 +35,15 @@ const makeStorage = () => {
 const isJson = Schema.is(Schema.Json);
 
 interface Job {
+  readonly callback: string;
   readonly run: Effect.Effect<unknown>;
   readonly scheduledAt: number;
+}
+
+interface ScheduleOptions {
+  readonly at?: number;
+  readonly after?: Duration.Input;
+  readonly payload: unknown;
 }
 
 const makeScheduler = () => {
@@ -42,47 +52,71 @@ const makeScheduler = () => {
     Callbacks.of({
       make: ((name: string, handler: (payload: unknown) => Effect.Effect<unknown>) =>
         Effect.succeed({
-          schedule: (id: string, { at, payload }: { at: number; payload: unknown }) =>
-            Effect.sync(() => {
+          schedule: (id: string, { at, after = 0, payload }: ScheduleOptions) =>
+            Effect.map(Clock.currentTimeMillis, (now) => {
               if (!isJson(payload)) throw new Error("Alarm payload must be a JSON value");
-              jobs.set(`${object}:${name}:${id}`, { run: handler(payload), scheduledAt: at });
+              jobs.set(`${object}:${name}:${id}`, {
+                callback: name,
+                run: handler(payload),
+                scheduledAt: at ?? now + Duration.toMillis(after),
+              });
             }),
           getStatus: (id: string) => Effect.sync(() => jobs.get(`${object}:${name}:${id}`)),
         })) as never,
     });
 
-  const runJobs = Effect.suspend(() =>
-    Effect.forEach([...jobs], ([id, job]) =>
-      Effect.andThen(
-        job.run,
-        Effect.sync(() => jobs.get(id) === job && jobs.delete(id)),
+  const jobsOf = (callback: string) => [...jobs].filter(([, job]) => job.callback === callback);
+  const runJobsOf = (callback: string) =>
+    Effect.suspend(() =>
+      Effect.forEach(jobsOf(callback), ([id, job]) =>
+        Effect.andThen(
+          job.run,
+          Effect.sync(() => jobs.get(id) === job && jobs.delete(id)),
+        ),
       ),
-    ),
-  );
+    );
 
-  return { callbacksOf, jobs, runJobs };
+  return { callbacksOf, jobsOf, runJobsOf };
 };
 
 export const provideRuntime = Effect.provideService(RuntimeContext, {} as never);
 
-/** Waits for each run it starts, so a test sees everything the run did. */
-export const inMemoryWorkflowEngine = Layer.effect(
-  WorkflowEngine.WorkflowEngine,
-  Effect.map(WorkflowEngine.WorkflowEngine, (engine) => ({
-    ...engine,
-    execute: ((workflow, options) =>
-      Effect.as(
-        engine.execute(workflow, { ...options, discard: false }),
-        options.executionId,
-      )) as typeof engine.execute,
-  })),
-).pipe(Layer.provide(WorkflowEngine.layerMemory));
+/** Runs start in the background, so this notes each one before it has got anywhere. */
+export const makeInMemoryWorkflowEngine = () => {
+  const startedRuns = new Map<string, unknown>();
+  const stoppedRuns = new Set<string>();
+  let refusesToStop = false;
+  const layer = Layer.effect(
+    WorkflowEngine.WorkflowEngine,
+    Effect.map(WorkflowEngine.WorkflowEngine, (engine) => ({
+      ...engine,
+      execute: ((workflow, options) => {
+        startedRuns.set(options.executionId, options.payload);
+        return engine.execute(workflow, options);
+      }) as typeof engine.execute,
+      interruptUnsafe: ((workflow, executionId) => {
+        if (refusesToStop) return Effect.die(new Error("Cannot terminate instance"));
+        stoppedRuns.add(executionId);
+        return engine.interruptUnsafe(workflow, executionId);
+      }) as typeof engine.interruptUnsafe,
+    })),
+  ).pipe(Layer.provide(WorkflowEngine.layerMemory));
+
+  return {
+    layer,
+    startedPayloads: () => [...startedRuns.values()],
+    stoppedPayloads: () => [...stoppedRuns].map((executionId) => startedRuns.get(executionId)),
+    refuseToStopRuns: () => {
+      refusesToStop = true;
+    },
+  };
+};
 
 export const inMemoryNamespace = <Shape, R1, R2>(
   make: Effect.Effect<Effect.Effect<Shape, never, R1>, never, R2>,
 ) => {
   const objects = new Map<string, { shape: Shape; storage: ReturnType<typeof makeStorage> }>();
-  const { callbacksOf, jobs, runJobs } = makeScheduler();
+  const { callbacksOf, jobsOf, runJobsOf } = makeScheduler();
 
   const openObject = (name: string) => {
     const existing = objects.get(name);
@@ -107,9 +141,11 @@ export const inMemoryNamespace = <Shape, R1, R2>(
     keysIn: (name: string) => [...openObject(name).storage.entries.keys()],
     saveIn: (name: string, key: string, value: unknown) =>
       openObject(name).storage.entries.set(key, value),
+    objectNamed: (name: string) => openObject(name).shape,
     names: () => [...objects.keys()],
-    pendingJobs: () => jobs.size,
-    jobTimes: () => [...jobs.values()].map(({ scheduledAt }) => scheduledAt),
-    runJobs,
+    pendingJobs: () => jobsOf("evaluate").length,
+    jobTimes: (callback = "evaluate") => jobsOf(callback).map(([, { scheduledAt }]) => scheduledAt),
+    runJobs: runJobsOf("evaluate"),
+    runReviewDeadline: runJobsOf("review-deadline"),
   };
 };

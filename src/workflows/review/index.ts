@@ -1,11 +1,12 @@
 import * as Schema from "effect/Schema";
 import { Workflow } from "effect/workflow";
-import { Revision } from "../../policy/decide_approval.ts";
+import { Review, Revision } from "../../policy/decide_approval.ts";
 
-export const ReviewOutcome = Schema.Literals(["passed", "rejected", "errored"]);
+export const ReviewOutcome = Review.fields.outcome;
 
 const ReviewRequest = Schema.Struct({
   reviewId: Schema.String,
+  installationId: Schema.Int,
   repositoryId: Schema.Int,
   repository: Schema.String,
   pullRequestNumber: Schema.Int,

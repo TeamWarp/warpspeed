@@ -56,11 +56,12 @@ export const qualifiesForAutomaticReview = Effect.fn("qualifiesForAutomaticRevie
 
 /* Helpers */
 
-const wantsAutomaticReview = ({ review }: Policy, { isDraft, revision }: Facts) => {
-  if (review.run === "manual") return false;
-  if (isDraft && !review.drafts) return false;
+const wantsAutomaticReview = ({ review_policy }: Policy, facts: Facts) => {
+  if (review_policy.run === "manual" || isRevisionReviewed(facts)) return false;
+  if (review_policy.run === "once" && hasReviewVerdict(facts)) return false;
+  if (facts.isDraft && !review_policy.drafts) return false;
 
-  return !review.branches || matchesAnyPattern(review.branches)(revision.base);
+  return !review_policy.branches || matchesAnyPattern(review_policy.branches)(facts.revision.base);
 };
 
 const applicableRules = Effect.fnUntraced(function* (policy: Policy, facts: Facts) {
@@ -170,11 +171,17 @@ const botMayApprove = Effect.fnUntraced(function* (
   return !facts.isFork && !reviewSkipsFiles(policy, facts) && Boolean.every(rulesAllowIt);
 });
 
-const hasPassingReview = ({ review, revision }: Facts) =>
-  Option.exists(review, (latest) => latest.passed && Equal.equals(latest.revision, revision));
+const hasPassingReview = (facts: Facts) =>
+  isRevisionReviewed(facts) && Option.exists(facts.review, ({ outcome }) => outcome === "passed");
+
+const isRevisionReviewed = ({ review, revision }: Facts) =>
+  Option.exists(review, (latest) => Equal.equals(latest.revision, revision));
+
+const hasReviewVerdict = ({ review }: Facts) =>
+  Option.exists(review, ({ outcome }) => outcome !== "errored");
 
 const reviewSkipsFiles = (policy: Policy, facts: Facts) =>
-  Array.some(changedPaths(facts), matchesAnyPattern(policy.review.ignore_paths));
+  Array.some(changedPaths(facts), matchesAnyPattern(policy.review_policy.ignore_paths));
 
 const expandTeams = Effect.fnUntraced(function* (names: ReadonlyArray<string>) {
   const teams = yield* Teams;
@@ -240,9 +247,9 @@ const Approval = Schema.Struct({
   rulesWhenGiven: Schema.Array(Schema.String),
 });
 
-const Review = Schema.Struct({
+export const Review = Schema.Struct({
   revision: Revision,
-  passed: Schema.Boolean,
+  outcome: Schema.Literals(["passed", "rejected", "errored"]),
 });
 
 export const Facts = Schema.Struct({
@@ -273,6 +280,7 @@ export const Decision = Schema.Struct({
 export type Revision = typeof Revision.Type;
 export type ChangedFile = typeof ChangedFile.Type;
 export type Approval = typeof Approval.Type;
+export type Review = typeof Review.Type;
 export type Facts = typeof Facts.Type;
 export type Requirement = typeof Requirement.Type;
 export type Decision = typeof Decision.Type;

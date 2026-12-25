@@ -27,7 +27,7 @@ const TestTeams = Layer.succeed(Teams, {
 
 const revision = { base: "main", mergeBase: "m1", head: "h2" };
 const earlierRevision = { ...revision, head: "h1" };
-const passingReview = Option.some({ revision, passed: true });
+const passingReview = Option.some({ revision, outcome: "passed" as const });
 
 const everyChange = { name: "Every change", paths: ["**"], auto_approve: { max_lines: 250 } };
 const payments = { name: "Payments", paths: ["payments/**"], approvers: ["acme/payments"] };
@@ -62,9 +62,9 @@ const smallChange: Facts = {
 };
 
 const policyWith = (rules: ReadonlyArray<object>) => {
-  const review = { run: "every_push", ignore_paths: ["**/*.lock"] };
+  const review_policy = { run: "every_push", ignore_paths: ["**/*.lock"] };
 
-  return parsePolicy(JSON.stringify({ version: 1, mode: "enforce", review, rules }));
+  return parsePolicy(JSON.stringify({ version: 1, mode: "enforce", review_policy, rules }));
 };
 
 const decisionFor = Effect.fnUntraced(function* (
@@ -415,14 +415,15 @@ describe("the bot", () => {
 
   test.each<[string, Partial<Facts>]>([
     ["before a review", { review: Option.none() }],
-    ["after a failed review", { review: Option.some({ revision, passed: false }) }],
+    ["after a rejected review", { review: Option.some({ revision, outcome: "rejected" }) }],
+    ["after a review that errored", { review: Option.some({ revision, outcome: "errored" }) }],
     [
       "when commits were pushed",
-      { review: Option.some({ revision: earlierRevision, passed: true }) },
+      { review: Option.some({ revision: earlierRevision, outcome: "passed" }) },
     ],
     [
       "when the target branch changed",
-      { review: Option.some({ revision: retargeted, passed: true }) },
+      { review: Option.some({ revision: retargeted, outcome: "passed" }) },
     ],
     ["when a rule doesn't allow it", { files: [changedFile("payments/refund.ts")] }],
     [

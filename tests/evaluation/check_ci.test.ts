@@ -20,7 +20,7 @@ const checksWith = Effect.fnUntraced(
       JSON.stringify({
         version: 1,
         mode: "enforce",
-        review: { run: "every_push", ...review },
+        review_policy: { run: "every_push", ...review },
         rules: [{ name: "Every change", paths: ["**"] }],
       }),
     );

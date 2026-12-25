@@ -29,6 +29,8 @@ interface Target extends RepositoryAccess {
   readonly queuedCommit: string | null;
 }
 
+const REVIEW_DEADLINE = Duration.minutes(30);
+
 export const makePullRequest = Effect.gen(function* () {
   const store = yield* makeStore;
   const externalServices = yield* Effect.context<
@@ -69,19 +71,17 @@ export const makePullRequest = Effect.gen(function* () {
     }, Effect.orDie);
 
     const receiveReview = Effect.fn("PullRequest.receiveReview")(function* (
-      { reviewId, repository, pullRequestNumber, revision }: ReviewRequest,
+      request: ReviewRequest,
       outcome: ReviewOutcome,
     ) {
-      const attributes = {
-        "github.repository": repository,
-        "github.pull_request": pullRequestNumber,
-        "github.commit": revision.head,
-        "warpspeed.review_id": reviewId,
-        "warpspeed.review_outcome": outcome,
-      };
+      const isAccepted = yield* saveReviewOutcomeUnlessStale(request, outcome);
+
+      const attributes = { ...toReviewAttributes(request), "warpspeed.review_outcome": outcome };
       yield* Effect.annotateCurrentSpan(attributes);
-      yield* Effect.log("Review finished").pipe(Effect.annotateLogs(attributes));
-    });
+      yield* Effect.log(isAccepted ? "Review finished" : "Review ignored").pipe(
+        Effect.annotateLogs(attributes),
+      );
+    }, Effect.orDie);
 
     /* Private */
 
@@ -89,10 +89,21 @@ export const makePullRequest = Effect.gen(function* () {
       "evaluate",
       (target: Target) =>
         evaluateAndPublishCheck(target).pipe(
+          Effect.tap((outcome) => cancelReviewIfNotNeeded(target, outcome)),
           Effect.flatMap((outcome) => startReviewIfReady(target, outcome)),
           Effect.provide(Teams.layer.pipe(Layer.provideMerge(GitHub.layer(target)))),
           Effect.provideContext(externalServices),
           Effect.catchTag("GitHubRateLimitError", ({ wait }) => waitOutRateLimit(target, wait)),
+          Effect.withErrorReporting,
+          Effect.orDie,
+        ),
+    );
+
+    const reviewDeadlineJob = yield* Alchemy.makeCallback(
+      "review-deadline",
+      (request: ReviewRequest) =>
+        giveUpOnReviewIfUnfinished(request).pipe(
+          Effect.provideContext(externalServices),
           Effect.withErrorReporting,
           Effect.orDie,
         ),
@@ -165,14 +176,73 @@ export const makePullRequest = Effect.gen(function* () {
       yield* store.recordCheck(commit, published);
     });
 
-    const startReviewIfReady = Effect.fnUntraced(function* (
-      { repositoryId, repository, pullRequestNumber }: Target,
+    const cancelReviewIfNotNeeded = Effect.fnUntraced(function* (
+      { queuedCommit }: Target,
       outcome: Evaluation["outcome"],
     ) {
-      if (Option.isNone(outcome) || !outcome.value.isReadyForReview) return;
+      const request = yield* store.transaction(
+        Effect.gen(function* () {
+          const saved = yield* store.findReview;
+          if (queuedCommit || saved?.outcome !== null || isReviewNeeded(saved.request, outcome)) {
+            return null;
+          }
+
+          yield* store.deleteReview;
+          return saved.request;
+        }),
+      );
+      if (!request) return;
+
+      yield* Effect.log("Review cancelled").pipe(Effect.annotateLogs(toReviewAttributes(request)));
+      yield* stopReview(request);
+    });
+
+    const giveUpOnReviewIfUnfinished = Effect.fnUntraced(function* (request: ReviewRequest) {
+      const wasUnfinished = yield* saveReviewOutcomeUnlessStale(request, "errored");
+      if (!wasUnfinished) return;
+
+      yield* Effect.logWarning("Review never reported back").pipe(
+        Effect.annotateLogs(toReviewAttributes(request)),
+      );
+      yield* stopReview(request);
+    });
+
+    const saveReviewOutcomeUnlessStale = Effect.fnUntraced(function* (
+      request: ReviewRequest,
+      outcome: ReviewOutcome,
+    ) {
+      const { reviewId, revision, ...pullRequest } = request;
+
+      return yield* store.transaction(
+        Effect.gen(function* () {
+          const saved = yield* store.findReview;
+          const isStale = saved?.request.reviewId !== reviewId || saved.outcome !== null;
+          if (isStale) return false;
+
+          yield* store.recordReview({ request, outcome });
+          yield* scheduleEvaluation({ ...pullRequest, queuedCommit: null }, Duration.zero);
+          return true;
+        }),
+      );
+    });
+
+    /** A plain interrupt only reaches a run that's waiting for a signal or a timer. */
+    const stopReview = Effect.fnUntraced(function* (request: ReviewRequest) {
+      const engine = yield* WorkflowEngine.WorkflowEngine;
+      const executionId = yield* ReviewWorkflow.executionId(request);
+      yield* engine
+        .interruptUnsafe(ReviewWorkflow, executionId)
+        .pipe(Effect.ignoreCause({ log: "Warn", message: "Couldn't stop a review" }));
+    });
+
+    const startReviewIfReady = Effect.fnUntraced(function* (
+      { queuedCommit, ...pullRequest }: Target,
+      outcome: Evaluation["outcome"],
+    ) {
+      if (queuedCommit || Option.isNone(outcome) || !outcome.value.isReadyForReview) return;
 
       const { revision } = outcome.value.facts;
-      const request = yield* claimReview({ repositoryId, repository, pullRequestNumber, revision });
+      const request = yield* claimReview({ ...pullRequest, revision });
       yield* ReviewWorkflow.execute(request, { discard: true });
     });
 
@@ -182,7 +252,12 @@ export const makePullRequest = Effect.gen(function* () {
 
       const random = yield* SecureRandom.SecureRandom;
       const request = { ...unclaimed, reviewId: yield* random.uuidV4() };
-      yield* store.recordReview({ request, outcome: null });
+      yield* store.transaction(
+        Effect.gen(function* () {
+          yield* store.recordReview({ request, outcome: null });
+          yield* reviewDeadlineJob.schedule("review", { after: REVIEW_DEADLINE, payload: request });
+        }),
+      );
 
       return request;
     });
@@ -207,6 +282,19 @@ const findQueuedCommit = (event: WebhookEvent): string | null =>
 /** The merge queue holds everyone up until a pending check finishes. */
 const refuseIfPending = (check: Check): Check =>
   check.state === "pending" ? { ...check, state: "action_required" } : check;
+
+const isReviewNeeded = ({ revision }: ReviewRequest, outcome: Evaluation["outcome"]) =>
+  Option.exists(
+    outcome,
+    ({ needsReview, facts }) => needsReview && Equal.equals(facts.revision, revision),
+  );
+
+const toReviewAttributes = (request: ReviewRequest) => ({
+  "github.repository": request.repository,
+  "github.pull_request": request.pullRequestNumber,
+  "github.commit": request.revision.head,
+  "warpspeed.review_id": request.reviewId,
+});
 
 export const pullRequestObjectName = (repositoryId: number, pullRequestNumber: number) =>
   `${repositoryId}/${pullRequestNumber}`;

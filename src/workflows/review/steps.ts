@@ -1,3 +1,4 @@
+import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Workflows from "alchemy/Workflows";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -9,6 +10,13 @@ import {
 import { ReviewOutcome, type ReviewRequest, ReviewWorkflow } from "./index.ts";
 import { Reviewer } from "./reviewer.ts";
 
+/**
+ * Cloudflare's timeout only stops waiting for an attempt. The attempt itself keeps running next to
+ * its retry, so we'd pay for both. Ours really stops it, so it has to go off first.
+ */
+const ATTEMPT_TIMEOUT = "10 minutes";
+const CLOUDFLARE_LIMITS = { timeout: "11 minutes", retries: { limit: 1, delay: "10 seconds" } };
+
 export const makeReviewWorkflow = Effect.gen(function* () {
   const reviewer = yield* Reviewer;
   const pullRequestObjects = yield* PullRequest;
@@ -19,8 +27,13 @@ export const makeReviewWorkflow = Effect.gen(function* () {
     const outcome = yield* Activity.make({
       name: "review",
       success: ReviewOutcome,
-      execute: reviewer.review(request).pipe(Effect.withErrorReporting, Effect.orDie),
-    }).pipe(Effect.catchDefect(() => Effect.succeed("errored" as const)));
+      execute: reviewer
+        .review(request)
+        .pipe(Effect.timeout(ATTEMPT_TIMEOUT), Effect.withErrorReporting, Effect.orDie),
+    }).pipe(
+      Cloudflare.Workflows.withStepConfig(CLOUDFLARE_LIMITS),
+      Effect.catchDefect(() => Effect.succeed("errored" as const)),
+    );
 
     yield* Activity.make({
       name: "report",

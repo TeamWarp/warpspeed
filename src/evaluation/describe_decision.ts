@@ -4,7 +4,7 @@ import * as Option from "effect/Option";
 import type { Check } from "../github/client.ts";
 import type { Decision, Requirement } from "../policy/decide_approval.ts";
 import { type Policy, POLICY_PATH } from "../policy/schema.ts";
-import type { Ci } from "./check_ci.ts";
+import { type Ci, hasCiPassed } from "./check_ci.ts";
 import type { Proposal } from "./policy_file.ts";
 
 type TitleAndState = Pick<Check, "title" | "state">;
@@ -60,6 +60,7 @@ const chooseTitleAndState = (
   if (Option.exists(ci, ({ waiting }) => Array.isReadonlyArrayNonEmpty(waiting))) {
     return { title: "Waiting for CI", state: "pending" };
   }
+  if (Option.exists(ci, hasCiPassed)) return { title: "Reviewing", state: "pending" };
 
   return describeMissingApprovals(requirements);
 };

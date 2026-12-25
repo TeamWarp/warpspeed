@@ -1,5 +1,6 @@
+import type * as Option from "effect/Option";
 import type { WebhookEvent } from "../github/events.ts";
-import type { Revision } from "../policy/decide_approval.ts";
+import type { Review, Revision } from "../policy/decide_approval.ts";
 
 export const isHistoryEvent = (event: WebhookEvent): event is HistoryEvent =>
   IS_KEPT_IN_HISTORY[event.name];
@@ -20,6 +21,7 @@ export interface History {
   readonly events: ReadonlyArray<HistoryEvent>;
   readonly authors: ReadonlyArray<string>;
   readonly approvals: ReadonlyArray<GivenApproval>;
+  readonly review: Option.Option<Review>;
 }
 
 export type HistoryEvent = Extract<WebhookEvent, { readonly name: HistoryEventName }>;

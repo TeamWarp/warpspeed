@@ -1,16 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
+import * as TestClock from "effect/testing/TestClock";
 import type { ReviewOutcome } from "../../src/workflows/review/index.ts";
-import { ReviewerError, type Verdict } from "../../src/workflows/review/reviewer.ts";
-import { effect, errorsReportedDuring } from "../support/effect.ts";
+import { Reviewer, ReviewerError, type Verdict } from "../../src/workflows/review/reviewer.ts";
+import { effect, effectAt, errorsReportedDuring } from "../support/effect.ts";
 import type { World } from "../support/fake_github.ts";
+import { provideRuntime } from "../support/in_memory.ts";
 import { makeWorld } from "../support/world.ts";
 
 const policyWith = ({ mode = "enforce", run = "every_push" } = {}) => `
 version: 1
 mode: ${mode}
-review: { run: ${run} }
+review_policy: { run: ${run} }
 rules:
   - { name: Every change, paths: ["**"], auto_approve: { max_lines: 250 } }
   - { name: Payments, paths: ["payments/**"], approvers: [acme/payments] }
@@ -18,32 +21,34 @@ rules:
 
 const ciWith = (conclusion: string) => ({ checkRuns: [{ name: "Test", conclusion }] });
 
-const makeReviewWorld = Effect.fnUntraced(function* (
-  changes: Partial<World> = {},
-  verdict?: Effect.Effect<Verdict, ReviewerError>,
-) {
-  const { github, pullRequests, reviewedCommits, reviewIds, sendWebhook } = yield* makeWorld(
-    {
-      policy: policyWith(),
-      teams: { "acme/payments": ["pat"] },
-      requiredChecks: ["Test"],
-      ...ciWith("success"),
-      ...changes,
-    },
-    verdict,
-  );
+const makeReviewWorld = Effect.fnUntraced(function* (changes: Partial<World> = {}) {
+  const reviewWorld = yield* makeWorld({
+    policy: policyWith(),
+    teams: { "acme/payments": ["pat"] },
+    requiredChecks: ["Test"],
+    ...ciWith("success"),
+    ...changes,
+  });
+  const { github, pullRequests, startedReviews, stoppedReviews, finishReview, sendWebhook } =
+    reviewWorld;
   const { world } = github;
 
-  const pushCommit = Effect.fnUntraced(function* (head: string) {
-    world.head = head;
+  const updatePullRequest = Effect.fnUntraced(function* (updates: Partial<World>) {
+    Object.assign(world, updates);
     yield* sendWebhook("pull_request", {
       pull_request: {
         number: 1,
         updated_at: "2026-01-01T00:00:00Z",
-        head: { sha: head },
+        head: { sha: world.head },
         base: { ref: world.base },
       },
     });
+    yield* pullRequests.runJobs;
+  });
+  const pushCommit = (head: string) => updatePullRequest({ head });
+  const enterMergeQueue = Effect.fnUntraced(function* () {
+    const head_ref = "refs/heads/gh-readonly-queue/main/pr-1-929f8209";
+    yield* sendWebhook("merge_group", { merge_group: { head_sha: "queued", head_ref } });
     yield* pullRequests.runJobs;
   });
   const finishCi = Effect.fnUntraced(function* () {
@@ -51,8 +56,25 @@ const makeReviewWorld = Effect.fnUntraced(function* (
     yield* sendWebhook("check_suite", { check_suite: { head_sha: world.head } });
     yield* pullRequests.runJobs;
   });
+  const answerReview = Effect.fnUntraced(function* (
+    commit: string,
+    verdict: Effect.Effect<Verdict, ReviewerError>,
+  ) {
+    yield* finishReview(commit, verdict);
+    yield* pullRequests.runJobs;
+  });
 
-  return { github, pullRequests, reviewedCommits, reviewIds, pushCommit, finishCi };
+  return {
+    ...reviewWorld,
+    reviewedCommits: () => startedReviews().map(({ revision }) => revision.head),
+    stoppedCommits: () => stoppedReviews().map(({ revision }) => revision.head),
+    updatePullRequest,
+    pushCommit,
+    enterMergeQueue,
+    finishCi,
+    answerReview,
+    titleOn: (sha: string) => github.checks().findLast(({ commit }) => commit === sha)?.title,
+  };
 });
 
 const logsDuring = Effect.fnUntraced(function* (run: Effect.Effect<unknown, unknown>) {
@@ -65,49 +87,62 @@ const logsDuring = Effect.fnUntraced(function* (run: Effect.Effect<unknown, unkn
   return logs;
 });
 
+const NOON = new Date("2026-01-01T12:00:00Z");
+const minutesAfterNoon = (minutes: number) => NOON.getTime() + minutes * 60_000;
+
+const REVIEWING = "Reviewing";
+const APPROVED = "Approved";
+const WAITING = "Waiting for approval from anyone who isn't an author";
+
+const passes = Effect.succeed("passed" as const);
+const rejects = Effect.succeed("rejected" as const);
+const crashes = Effect.fail(new ReviewerError({ message: "The container crashed" }));
+
 describe("a review", () => {
   test(
     "starts once CI passes",
     effect(function* () {
       const { reviewedCommits, pushCommit, finishCi } = yield* makeReviewWorld({ checkRuns: [] });
       yield* pushCommit("h1");
-      expect(reviewedCommits).toEqual([]);
+      expect(reviewedCommits()).toEqual([]);
 
       yield* finishCi();
-      expect(reviewedCommits).toEqual(["h1"]);
+      expect(reviewedCommits()).toEqual(["h1"]);
     }),
   );
 
   test(
     "starts once per commit, however many events arrive",
     effect(function* () {
-      const { reviewedCommits, pushCommit, finishCi } = yield* makeReviewWorld();
+      const { reviewedCommits, pushCommit, finishCi, answerReview } = yield* makeReviewWorld();
       yield* pushCommit("h1");
       yield* finishCi();
-      yield* pushCommit("h2");
+      yield* answerReview("h1", rejects);
       yield* finishCi();
+      yield* pushCommit("h2");
 
-      expect(reviewedCommits).toEqual(["h1", "h2"]);
+      expect(reviewedCommits()).toEqual(["h1", "h2"]);
     }),
   );
 
   test(
     "gets its own ID for each commit",
     effect(function* () {
-      const { reviewIds, pushCommit } = yield* makeReviewWorld();
+      const { startedReviews, pushCommit } = yield* makeReviewWorld();
       yield* pushCommit("h1");
       yield* pushCommit("h2");
 
-      expect(new Set(reviewIds).size).toBe(2);
+      expect(new Set(startedReviews().map(({ reviewId }) => reviewId)).size).toBe(2);
     }),
   );
 
   test(
     "starts if it was saved but a crash stopped it from starting",
     effect(function* () {
-      const { pullRequests, reviewIds, pushCommit } = yield* makeReviewWorld();
+      const { pullRequests, startedReviews, pushCommit } = yield* makeReviewWorld();
       const request = {
         reviewId: "saved before the crash",
+        installationId: 7,
         repositoryId: 42,
         repository: "acme/app",
         pullRequestNumber: 1,
@@ -116,7 +151,7 @@ describe("a review", () => {
       pullRequests.saveIn("42/1", "review", { request, outcome: null });
       yield* pushCommit("h1");
 
-      expect(reviewIds).toEqual(["saved before the crash"]);
+      expect(startedReviews()).toEqual([request]);
     }),
   );
 
@@ -128,7 +163,7 @@ describe("a review", () => {
       });
       yield* pushCommit("h1");
 
-      expect(reviewedCommits).toEqual(["h1"]);
+      expect(reviewedCommits()).toEqual(["h1"]);
     }),
   );
 
@@ -143,47 +178,334 @@ describe("a review", () => {
       const { reviewedCommits, pushCommit } = yield* makeReviewWorld(changes);
       yield* pushCommit("h1");
 
-      expect(reviewedCommits).toEqual([]);
+      expect(reviewedCommits()).toEqual([]);
+    }),
+  );
+
+  test.each<[string, Effect.Effect<Verdict, ReviewerError>, Array<string>]>([
+    ["passed, so it isn't repeated", passes, ["h1"]],
+    ["was rejected, so it isn't repeated", rejects, ["h1"]],
+    ["crashed, so the next commit gets one", crashes, ["h1", "h2"]],
+  ])(
+    "that only runs once %s",
+    effect(function* (_, verdict, expected) {
+      const { reviewedCommits, pushCommit, answerReview } = yield* makeReviewWorld({
+        policy: policyWith({ run: "once" }),
+      });
+      yield* pushCommit("h1");
+      yield* answerReview("h1", verdict);
+      yield* pushCommit("h2");
+
+      expect(reviewedCommits()).toEqual(expected);
     }),
   );
 });
 
-describe("the outcome of a review", () => {
-  const crash = Effect.fail(new ReviewerError({ message: "The container crashed" }));
-
-  test.each<[ReviewOutcome, Effect.Effect<Verdict, ReviewerError>]>([
-    ["passed", Effect.succeed("passed")],
-    ["rejected", Effect.succeed("rejected")],
-    ["errored", crash],
+describe("a running review", () => {
+  test.each<[string, Partial<World>]>([
+    ["a newer commit is pushed", { head: "h2" }],
+    ["the target branch changes", { base: "release" }],
+    ["the pull request is closed", { state: "closed" }],
+    ["it goes back to draft", { draft: true }],
+    ["people approve it", { reviews: [{ id: 1, login: "ana" }] }],
+    ["the policy stops asking for reviews", { policy: policyWith({ run: "manual" }) }],
+    ["the policy is removed", { policy: undefined }],
   ])(
-    "reaches its pull request without changing the check: %s",
-    effect(function* (outcome, verdict) {
-      const { github, pullRequests, reviewIds, pushCommit } = yield* makeReviewWorld({}, verdict);
-      const logs = yield* logsDuring(pushCommit("h1"));
+    "is stopped when %s",
+    effect(function* (_, updates) {
+      const { stoppedCommits, updatePullRequest, pushCommit } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      expect(stoppedCommits()).toEqual([]);
+
+      yield* updatePullRequest(updates);
+      expect(stoppedCommits()).toEqual(["h1"]);
+    }),
+  );
+
+  test.each<[string, Partial<World>]>([
+    ["nothing changed", {}],
+    ["CI is running again", { checkRuns: [{ name: "Test", status: "in_progress" }] }],
+    ["CI has failed since", ciWith("failure")],
+  ])(
+    "keeps going when %s",
+    effect(function* (_, updates) {
+      const { stoppedCommits, titleOn, updatePullRequest, pushCommit, answerReview } =
+        yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* updatePullRequest(updates);
+      yield* answerReview("h1", passes);
+
+      expect(stoppedCommits()).toEqual([]);
+      expect(titleOn("h1")).toBe(APPROVED);
+    }),
+  );
+
+  test(
+    "is left alone by the merge queue, which doesn't start one either",
+    effect(function* () {
+      const { github, reviewedCommits, stoppedCommits, ...actions } = yield* makeReviewWorld();
+      yield* actions.enterMergeQueue();
+      expect(reviewedCommits()).toEqual([]);
+
+      yield* actions.pushCommit("h1");
+      github.world.draft = true;
+      yield* actions.enterMergeQueue();
+      expect(stoppedCommits()).toEqual([]);
+    }),
+  );
+
+  test(
+    "is replaced by a new one if the same commit needs it again",
+    effect(function* () {
+      const { startedReviews, reviewedCommits, titleOn, ...actions } = yield* makeReviewWorld();
+      yield* actions.pushCommit("h1");
+      yield* actions.updatePullRequest({ draft: true });
+      expect(titleOn("h1")).toBe(WAITING);
+
+      yield* actions.updatePullRequest({ draft: false });
+      expect(titleOn("h1")).toBe(REVIEWING);
+      expect(reviewedCommits()).toEqual(["h1", "h1"]);
+      expect(new Set(startedReviews().map(({ reviewId }) => reviewId)).size).toBe(2);
+
+      yield* actions.answerReview("h1", passes);
+      expect(titleOn("h1")).toBe(APPROVED);
+    }),
+  );
+
+  test(
+    "doesn't use up the only review when it's stopped",
+    effect(function* () {
+      const { reviewedCommits, pushCommit } = yield* makeReviewWorld({
+        policy: policyWith({ run: "once" }),
+      });
+      yield* pushCommit("h1");
+      yield* pushCommit("h2");
+
+      expect(reviewedCommits()).toEqual(["h1", "h2"]);
+    }),
+  );
+});
+
+describe("a review that takes too long", () => {
+  test(
+    "counts as an error after 10 minutes",
+    effectAt(NOON, function* () {
+      const { pullRequests, titleOn, pushCommit, waitForReview } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* TestClock.adjust("9 minutes");
+      yield* pullRequests.runJobs;
+      expect(titleOn("h1")).toBe(REVIEWING);
+
+      yield* TestClock.adjust("1 minute");
+      yield* waitForReview("h1");
+      yield* pullRequests.runJobs;
+      expect(titleOn("h1")).toBe(WAITING);
+    }),
+  );
+
+  test(
+    "is given up on after 30 minutes if its run has died",
+    effectAt(NOON, function* () {
+      const { pullRequests, reviewedCommits, stoppedCommits, titleOn, pushCommit, finishCi } =
+        yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(30)]);
+
+      yield* pullRequests.runReviewDeadline;
+      yield* pullRequests.runJobs;
+      expect(titleOn("h1")).toBe(WAITING);
+      expect(stoppedCommits()).toEqual(["h1"]);
+
+      yield* finishCi();
+      expect(reviewedCommits()).toEqual(["h1"]);
+    }),
+  );
+
+  test(
+    "is ignored if it still answers after we gave up on it",
+    effect(function* () {
+      const { pullRequests, refuseToStopReviews, titleOn, pushCommit, answerReview } =
+        yield* makeReviewWorld();
+      refuseToStopReviews();
+      yield* pushCommit("h1");
+      yield* pullRequests.runReviewDeadline;
+      yield* answerReview("h1", passes);
+
+      expect(titleOn("h1")).toBe(WAITING);
+    }),
+  );
+
+  test(
+    "doesn't shorten the time that the next commit's review gets",
+    effectAt(NOON, function* () {
+      const { pullRequests, pushCommit } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* TestClock.adjust("5 minutes");
+      yield* pushCommit("h2");
+
+      expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(35)]);
+    }),
+  );
+
+  test(
+    "doesn't get extra time when more events arrive",
+    effectAt(NOON, function* () {
+      const { pullRequests, pushCommit, finishCi } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* TestClock.adjust("5 minutes");
+      yield* finishCi();
+
+      expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(30)]);
+    }),
+  );
+});
+
+test(
+  "nothing happens at the deadline of a review that finished or was cancelled",
+  effect(function* () {
+    const { pullRequests, stoppedCommits, titleOn, ...actions } = yield* makeReviewWorld();
+    yield* actions.pushCommit("h1");
+    yield* actions.answerReview("h1", passes);
+    yield* pullRequests.runReviewDeadline;
+    expect(pullRequests.pendingJobs()).toBe(0);
+    expect(titleOn("h1")).toBe(APPROVED);
+
+    yield* actions.pushCommit("h2");
+    yield* actions.updatePullRequest({ draft: true });
+    yield* pullRequests.runReviewDeadline;
+    expect(pullRequests.pendingJobs()).toBe(0);
+    expect(stoppedCommits()).toEqual(["h2"]);
+  }),
+);
+
+describe("the outcome of a review", () => {
+  test.each<[ReviewOutcome, Effect.Effect<Verdict, ReviewerError>, object]>([
+    ["passed", passes, { status: "completed", conclusion: "success", title: APPROVED }],
+    ["rejected", rejects, { status: "queued", title: WAITING }],
+    ["errored", crashes, { status: "queued", title: WAITING }],
+  ])(
+    "decides the check: %s",
+    effect(function* (_, verdict, expected) {
+      const { github, pushCommit, answerReview } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      expect(github.checks()).toMatchObject([{ status: "queued", title: REVIEWING }]);
+
+      yield* answerReview("h1", verdict);
+      expect(github.checks()).toMatchObject([expected]);
+    }),
+  );
+
+  test(
+    "only counts for the commit it reviewed",
+    effect(function* () {
+      const { titleOn, pushCommit, answerReview } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* answerReview("h1", passes);
+      yield* pushCommit("h2");
+
+      expect(titleOn("h1")).toBe(APPROVED);
+      expect(titleOn("h2")).toBe(REVIEWING);
+    }),
+  );
+
+  test(
+    "is ignored when a newer commit is already being reviewed",
+    effect(function* () {
+      const { refuseToStopReviews, reviewedCommits, titleOn, pushCommit, answerReview } =
+        yield* makeReviewWorld();
+      refuseToStopReviews();
+      yield* pushCommit("h1");
+      yield* pushCommit("h2");
+      yield* answerReview("h1", passes);
+      expect(titleOn("h2")).toBe(REVIEWING);
+
+      yield* answerReview("h2", rejects);
+      expect(titleOn("h2")).toBe(WAITING);
+      expect(reviewedCommits()).toEqual(["h1", "h2"]);
+    }),
+  );
+
+  test(
+    "is only accepted once",
+    effect(function* () {
+      const { pullRequests, startedReviews, titleOn, pushCommit, answerReview } =
+        yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* answerReview("h1", rejects);
+      for (const request of startedReviews()) {
+        yield* provideRuntime(pullRequests.objectNamed("42/1").receiveReview(request, "passed"));
+      }
+      yield* pullRequests.runJobs;
+
+      expect(titleOn("h1")).toBe(WAITING);
+    }),
+  );
+
+  test(
+    "is logged, and so are reviews that are cancelled or ignored",
+    effect(function* () {
+      const { pullRequests, startedReviews, refuseToStopReviews, pushCommit, answerReview } =
+        yield* makeReviewWorld();
+      refuseToStopReviews();
+      const logs = yield* logsDuring(
+        Effect.gen(function* () {
+          yield* pushCommit("h1");
+          yield* pushCommit("h2");
+          yield* answerReview("h1", passes);
+          yield* answerReview("h2", rejects);
+        }),
+      );
+      const [first, second] = startedReviews();
+      const about = (commit: string) => ({
+        "github.repository": "acme/app",
+        "github.pull_request": 1,
+        "github.commit": commit,
+      });
 
       expect(pullRequests.names()).toEqual(["42/1"]);
       expect(logs).toContainEqual({
-        message: "Review finished",
-        "github.repository": "acme/app",
-        "github.pull_request": 1,
-        "github.commit": "h1",
-        "warpspeed.review_id": reviewIds[0],
-        "warpspeed.review_outcome": outcome,
+        message: "Review cancelled",
+        ...about("h1"),
+        "warpspeed.review_id": first?.reviewId,
       });
-      expect(github.checks()).toMatchObject([
-        { status: "queued", title: "Waiting for approval from anyone who isn't an author" },
-      ]);
+      expect(logs).toContainEqual({
+        message: "Review ignored",
+        ...about("h1"),
+        "warpspeed.review_id": first?.reviewId,
+        "warpspeed.review_outcome": "passed",
+      });
+      expect(logs).toContainEqual({
+        message: "Review finished",
+        ...about("h2"),
+        "warpspeed.review_id": second?.reviewId,
+        "warpspeed.review_outcome": "rejected",
+      });
     }),
   );
 
   test(
     "is reported as an error when the reviewer crashes",
     effect(function* () {
-      const { pushCommit } = yield* makeReviewWorld({}, crash);
+      const { pushCommit, answerReview } = yield* makeReviewWorld();
+      const reviewAndCrash = Effect.andThen(pushCommit("h1"), answerReview("h1", crashes));
 
-      expect(yield* errorsReportedDuring(Effect.orDie(pushCommit("h1")))).toMatchObject([
+      expect(yield* errorsReportedDuring(Effect.orDie(reviewAndCrash))).toMatchObject([
         { _tag: "ReviewerError", message: "The container crashed" },
       ]);
     }),
   );
 });
+
+test(
+  "the mock reviewer never passes a change, because it runs in production",
+  effectAt(NOON, function* () {
+    const { startedReviews, pushCommit } = yield* makeReviewWorld();
+    yield* pushCommit("h1");
+    const verdicts = yield* Effect.forEach(startedReviews(), (request) =>
+      Effect.flatMap(Reviewer, ({ review }) => review(request)),
+    ).pipe(Effect.provide(Reviewer.layerMock), Effect.forkChild);
+    yield* TestClock.adjust("1 minute");
+
+    expect(yield* Fiber.join(verdicts)).toEqual(["rejected"]);
+  }),
+);

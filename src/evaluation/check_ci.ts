@@ -47,8 +47,8 @@ export const hasCiPassed = ({ failed, waiting }: Ci) =>
 const prerequisiteChecks = (
   required: ReadonlyArray<string>,
   ownCheck: string,
-  { review }: Policy,
-) => Array.difference(required, [ownCheck, ...review.ignore_checks]);
+  { review_policy }: Policy,
+) => Array.difference(required, [ownCheck, ...review_policy.ignore_checks]);
 
 const toReportedCheck = (check: StatusCheck): ReportedCheck =>
   Match.value(check).pipe(

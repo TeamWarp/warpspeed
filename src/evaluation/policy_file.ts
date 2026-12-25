@@ -34,7 +34,7 @@ export const reviewProposedPolicy = Effect.fn("reviewProposedPolicy")(
       onNone: () => [],
       onSome: (paths) => unusedPatterns(policy.value, paths),
     });
-    const unusedChecks = Array.difference(policy.value.review.ignore_checks, requiredChecks);
+    const unusedChecks = Array.difference(policy.value.review_policy.ignore_checks, requiredChecks);
     const warnings = Array.getSomes([
       warnAbout("These paths match no files, so they protect nothing", unusedPaths),
       warnAbout(
@@ -62,10 +62,10 @@ const warnAbout = (problem: string, names: ReadonlyArray<string>) =>
     ? Option.some(`${problem}:\n${names.join("\n")}`)
     : Option.none();
 
-const unusedPatterns = ({ rules, review }: Policy, files: ReadonlyArray<string>) => {
+const unusedPatterns = ({ rules, review_policy }: Policy, files: ReadonlyArray<string>) => {
   const patterns = Array.dedupe([
     ...Array.flatMap(rules, ({ paths }) => paths),
-    ...review.ignore_paths,
+    ...review_policy.ignore_paths,
   ]);
 
   return Array.filter(patterns, (pattern) => {

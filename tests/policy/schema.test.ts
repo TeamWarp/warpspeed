@@ -6,7 +6,7 @@ import { effect } from "../support/effect.ts";
 const withRule = (rule: string) => `
 version: 1
 mode: observe
-review: { run: every_push }
+review_policy: { run: every_push }
 rules:
   - ${rule}
 `;
@@ -23,7 +23,7 @@ test(
 version: 1
 mode: enforce
 
-review:
+review_policy:
   run: once
   drafts: true
   branches: [main, "release/**"]
@@ -47,7 +47,7 @@ rules:
     expect(policy).toEqual({
       version: 1,
       mode: "enforce",
-      review: {
+      review_policy: {
         run: "once",
         drafts: true,
         branches: ["main", "release/**"],
@@ -81,7 +81,7 @@ test(
   effect(function* () {
     const policy = yield* parsePolicy(withRule('{ name: Default, paths: ["**"] }'));
 
-    expect(policy.review).toEqual({
+    expect(policy.review_policy).toEqual({
       run: "every_push",
       drafts: false,
       ignore_paths: [],
@@ -131,7 +131,7 @@ describe("refuses", () => {
         'run: every_push, ignore_checks: [""]',
       );
 
-      expect(yield* messageFrom(text)).toContain('["review"]["ignore_checks"][0]');
+      expect(yield* messageFrom(text)).toContain('["review_policy"]["ignore_checks"][0]');
     }),
   );
 

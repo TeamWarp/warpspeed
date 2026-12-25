@@ -8,7 +8,7 @@ import { makeWorld } from "../support/world.ts";
 const POLICY = `
 version: 1
 mode: enforce
-review: { run: every_push }
+review_policy: { run: every_push }
 rules:
   - { name: Every change, paths: ["**"], auto_approve: { max_lines: 250 } }
 `;

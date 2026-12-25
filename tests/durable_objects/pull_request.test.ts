@@ -7,7 +7,7 @@ import { makeWorld } from "../support/world.ts";
 const policyWith = (rules: string, mode = "enforce") => `
 version: 1
 mode: ${mode}
-review: { run: manual }
+review_policy: { run: manual }
 rules:
   - { name: Every change, paths: ["**"] }
 ${rules}
@@ -79,6 +79,7 @@ const titleOn = (
 ) => github.checks().findLast((check) => check.commit === commit)?.title;
 
 const APPROVED = "Approved";
+const REVIEWING = "Reviewing";
 const WAITING = "Waiting for approval from anyone who isn't an author";
 const WAITING_FOR_PAYMENTS = "Waiting for approval from acme/payments";
 
@@ -228,7 +229,7 @@ describe("CI", () => {
   const reviewedPolicy = (review = "", mode = "enforce") => `
 version: 1
 mode: ${mode}
-review: { run: every_push, ignore_checks: [Claude Approvals]${review} }
+review_policy: { run: every_push, ignore_checks: [Claude Approvals]${review} }
 rules:
   - { name: Every change, paths: ["**"], auto_approve: { max_lines: 250 } }
   - { name: Payments, paths: ["payments/**"], approvers: [acme/payments] }
@@ -243,7 +244,7 @@ rules:
   };
 
   test(
-    "is waited for, then people are asked once it passes",
+    "is waited for, then a review starts once it passes",
     effect(function* () {
       const { world, github, openPullRequest, sendWebhook, runJobs } =
         yield* makePullRequestWorld(required);
@@ -259,7 +260,7 @@ rules:
       world.statuses = passed.statuses;
       yield* sendWebhook("status", { sha: "h1" });
       yield* runJobs;
-      expect(github.checks()).toMatchObject([{ status: "queued", title: WAITING }]);
+      expect(github.checks()).toMatchObject([{ status: "queued", title: REVIEWING }]);
     }),
   );
 
@@ -284,9 +285,9 @@ rules:
   );
 
   test.each<[string, Partial<World>, string]>([
-    ["passes", {}, WAITING],
-    ["was skipped", { checkRuns: [{ name: "Test", conclusion: "skipped" }] }, WAITING],
-    ["is neutral", { checkRuns: [{ name: "Test", conclusion: "neutral" }] }, WAITING],
+    ["passes", {}, REVIEWING],
+    ["was skipped", { checkRuns: [{ name: "Test", conclusion: "skipped" }] }, REVIEWING],
+    ["is neutral", { checkRuns: [{ name: "Test", conclusion: "neutral" }] }, REVIEWING],
     ["hasn't started", { checkRuns: [] }, "Waiting for CI"],
     ["is running", { checkRuns: [{ name: "Test", status: "in_progress" }] }, "Waiting for CI"],
     ["was cancelled", { checkRuns: [{ name: "Test", conclusion: "cancelled" }] }, "CI failed"],
@@ -308,7 +309,7 @@ rules:
           { name: "Test", conclusion: "success" },
         ],
       },
-      WAITING,
+      REVIEWING,
     ],
     [
       "has a pending status",
@@ -328,12 +329,12 @@ rules:
     [
       "isn't required",
       { checkRuns: [...passed.checkRuns, { name: "Lint", conclusion: "failure" }] },
-      WAITING,
+      REVIEWING,
     ],
     [
       "fails but none are required",
       { requiredChecks: [], checkRuns: [{ name: "Test", conclusion: "failure" }] },
-      WAITING,
+      REVIEWING,
     ],
   ])(
     "decides the title when a check %s",
