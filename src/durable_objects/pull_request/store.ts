@@ -6,6 +6,7 @@ import { type GivenApproval, type HistoryEvent, isHistoryEvent } from "../../eva
 import type { PublishedCheck } from "../../github/client.ts";
 import type { WebhookEvent } from "../../github/events.ts";
 import type { Decision, Facts } from "../../policy/decide_approval.ts";
+import type { ReviewOutcome, ReviewRequest } from "../../workflows/review/index.ts";
 
 export const makeStore = Effect.gen(function* () {
   const { storage } = yield* Cloudflare.DurableObjectState;
@@ -48,6 +49,10 @@ export const makeStore = Effect.gen(function* () {
   const recordCheck = (commit: string, published: PublishedCheck) =>
     storage.put(`check:${commit}`, published);
 
+  const findReview = storage.get<SavedReview>("review");
+
+  const recordReview = (review: SavedReview) => storage.put("review", review);
+
   return {
     transaction: storage.transaction,
     recordEvent,
@@ -55,5 +60,14 @@ export const makeStore = Effect.gen(function* () {
     recordDecision,
     findCheck,
     recordCheck,
+    findReview,
+    recordReview,
   };
 });
+
+/* Types */
+
+interface SavedReview {
+  readonly request: ReviewRequest;
+  readonly outcome: ReviewOutcome | null;
+}

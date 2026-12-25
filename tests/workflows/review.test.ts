@@ -22,7 +22,7 @@ const makeReviewWorld = Effect.fnUntraced(function* (
   changes: Partial<World> = {},
   verdict?: Effect.Effect<Verdict, ReviewerError>,
 ) {
-  const { github, pullRequests, reviewedCommits, sendWebhook } = yield* makeWorld(
+  const { github, pullRequests, reviewedCommits, reviewIds, sendWebhook } = yield* makeWorld(
     {
       policy: policyWith(),
       teams: { "acme/payments": ["pat"] },
@@ -52,7 +52,7 @@ const makeReviewWorld = Effect.fnUntraced(function* (
     yield* pullRequests.runJobs;
   });
 
-  return { github, pullRequests, reviewedCommits, pushCommit, finishCi };
+  return { github, pullRequests, reviewedCommits, reviewIds, pushCommit, finishCi };
 });
 
 const logsDuring = Effect.fnUntraced(function* (run: Effect.Effect<unknown, unknown>) {
@@ -88,6 +88,35 @@ describe("a review", () => {
       yield* finishCi();
 
       expect(reviewedCommits).toEqual(["h1", "h2"]);
+    }),
+  );
+
+  test(
+    "gets its own ID for each commit",
+    effect(function* () {
+      const { reviewIds, pushCommit } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* pushCommit("h2");
+
+      expect(new Set(reviewIds).size).toBe(2);
+    }),
+  );
+
+  test(
+    "starts if it was saved but a crash stopped it from starting",
+    effect(function* () {
+      const { pullRequests, reviewIds, pushCommit } = yield* makeReviewWorld();
+      const request = {
+        reviewId: "saved before the crash",
+        repositoryId: 42,
+        repository: "acme/app",
+        pullRequestNumber: 1,
+        revision: { base: "main", mergeBase: "merge-base-with-main", head: "h1" },
+      };
+      pullRequests.saveIn("42/1", "review", { request, outcome: null });
+      yield* pushCommit("h1");
+
+      expect(reviewIds).toEqual(["saved before the crash"]);
     }),
   );
 
@@ -129,7 +158,7 @@ describe("the outcome of a review", () => {
   ])(
     "reaches its pull request without changing the check: %s",
     effect(function* (outcome, verdict) {
-      const { github, pullRequests, pushCommit } = yield* makeReviewWorld({}, verdict);
+      const { github, pullRequests, reviewIds, pushCommit } = yield* makeReviewWorld({}, verdict);
       const logs = yield* logsDuring(pushCommit("h1"));
 
       expect(pullRequests.names()).toEqual(["42/1"]);
@@ -138,6 +167,7 @@ describe("the outcome of a review", () => {
         "github.repository": "acme/app",
         "github.pull_request": 1,
         "github.commit": "h1",
+        "warpspeed.review_id": reviewIds[0],
         "warpspeed.review_outcome": outcome,
       });
       expect(github.checks()).toMatchObject([

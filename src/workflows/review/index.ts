@@ -5,6 +5,7 @@ import { Revision } from "../../policy/decide_approval.ts";
 export const ReviewOutcome = Schema.Literals(["passed", "rejected", "errored"]);
 
 const ReviewRequest = Schema.Struct({
+  reviewId: Schema.String,
   repositoryId: Schema.Int,
   repository: Schema.String,
   pullRequestNumber: Schema.Int,
@@ -15,8 +16,7 @@ const ReviewRequest = Schema.Struct({
 export const ReviewWorkflow = Workflow.make("Review", {
   payload: ReviewRequest,
   success: ReviewOutcome,
-  idempotencyKey: ({ repositoryId, pullRequestNumber, revision }) =>
-    [repositoryId, pullRequestNumber, revision.base, revision.mergeBase, revision.head].join("/"),
+  idempotencyKey: ({ reviewId }) => reviewId,
 }).annotate(Workflow.CaptureDefects, false);
 
 export type ReviewOutcome = typeof ReviewOutcome.Type;

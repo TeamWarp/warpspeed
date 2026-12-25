@@ -36,11 +36,13 @@ export const makeWorld = Effect.fnUntraced(function* (
   let deliveries = 0;
 
   const reviewedCommits: Array<string> = [];
+  const reviewIds: Array<string> = [];
   const fakeReviewer = Layer.succeed(
     Reviewer,
     Reviewer.of({
-      review: ({ revision }) => {
+      review: ({ reviewId, revision }) => {
         reviewedCommits.push(revision.head);
+        reviewIds.push(reviewId);
         return verdict;
       },
     }),
@@ -68,5 +70,5 @@ export const makeWorld = Effect.fnUntraced(function* (
     return yield* routeEvent(event);
   }, provideRuntime);
 
-  return { github, pullRequests, reviewedCommits, sendWebhook };
+  return { github, pullRequests, reviewedCommits, reviewIds, sendWebhook };
 });

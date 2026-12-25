@@ -1,5 +1,6 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -31,7 +32,10 @@ interface Target extends RepositoryAccess {
 export const makePullRequest = Effect.gen(function* () {
   const store = yield* makeStore;
   const externalServices = yield* Effect.context<
-    GitHubApp | HttpClient.HttpClient | WorkflowEngine.WorkflowEngine
+    | GitHubApp
+    | HttpClient.HttpClient
+    | SecureRandom.SecureRandom
+    | WorkflowEngine.WorkflowEngine
   >();
 
   return Effect.gen(function* () {
@@ -65,13 +69,14 @@ export const makePullRequest = Effect.gen(function* () {
     }, Effect.orDie);
 
     const receiveReview = Effect.fn("PullRequest.receiveReview")(function* (
-      { repository, pullRequestNumber, revision }: ReviewRequest,
+      { reviewId, repository, pullRequestNumber, revision }: ReviewRequest,
       outcome: ReviewOutcome,
     ) {
       const attributes = {
         "github.repository": repository,
         "github.pull_request": pullRequestNumber,
         "github.commit": revision.head,
+        "warpspeed.review_id": reviewId,
         "warpspeed.review_outcome": outcome,
       };
       yield* Effect.annotateCurrentSpan(attributes);
@@ -166,10 +171,20 @@ export const makePullRequest = Effect.gen(function* () {
     ) {
       if (Option.isNone(outcome) || !outcome.value.isReadyForReview) return;
 
-      yield* ReviewWorkflow.execute(
-        { repositoryId, repository, pullRequestNumber, revision: outcome.value.facts.revision },
-        { discard: true },
-      );
+      const { revision } = outcome.value.facts;
+      const request = yield* claimReview({ repositoryId, repository, pullRequestNumber, revision });
+      yield* ReviewWorkflow.execute(request, { discard: true });
+    });
+
+    const claimReview = Effect.fnUntraced(function* (unclaimed: Omit<ReviewRequest, "reviewId">) {
+      const saved = yield* store.findReview;
+      if (saved && Equal.equals(saved.request.revision, unclaimed.revision)) return saved.request;
+
+      const random = yield* SecureRandom.SecureRandom;
+      const request = { ...unclaimed, reviewId: yield* random.uuidV4() };
+      yield* store.recordReview({ request, outcome: null });
+
+      return request;
     });
 
     return { receiveEvent, receiveReview };
