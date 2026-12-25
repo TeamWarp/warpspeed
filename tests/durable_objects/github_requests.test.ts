@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as ErrorReporter from "effect/ErrorReporter";
 import * as TestClock from "effect/testing/TestClock";
 import { effect, effectAt } from "../support/effect.ts";
 import type { World } from "../support/fake_github.ts";
@@ -31,6 +31,14 @@ const makePullRequestWorld = Effect.fnUntraced(function* (changes: Partial<World
   });
 
   return { github, pullRequests, receiveEvent, requestsDuring };
+});
+
+const errorsReportedDuring = Effect.fnUntraced(function* (run: Effect.Effect<unknown>) {
+  const reported: Array<unknown> = [];
+  const reporter = ErrorReporter.make(({ error }) => void reported.push(error));
+  yield* Effect.exit(run).pipe(Effect.provide(ErrorReporter.layer([reporter])));
+
+  return reported;
 });
 
 const NOON = new Date("2026-01-01T12:00:00Z");
@@ -139,6 +147,18 @@ describe("when GitHub limits our requests", () => {
   );
 
   test(
+    "it isn't reported as an error",
+    effectAt(NOON, function* () {
+      const { pullRequests, receiveEvent } = yield* makePullRequestWorld({
+        outages: duringQuery(graphQlRefusal(resetsAt(40))),
+      });
+      yield* receiveEvent;
+
+      expect(yield* errorsReportedDuring(pullRequests.runJobs)).toEqual([]);
+    }),
+  );
+
+  test(
     "new events don't cut the wait short",
     effectAt(NOON, function* () {
       const { pullRequests, receiveEvent } = yield* makePullRequestWorld({
@@ -182,11 +202,9 @@ test(
     });
     yield* receiveEvent;
 
-    const cause = yield* Effect.flip(Effect.sandbox(pullRequests.runJobs));
-    expect(Cause.squash(cause)).toMatchObject({
-      _tag: "GitHubRequestError",
-      message: expect.stringContaining("403 GET"),
-    });
+    expect(yield* errorsReportedDuring(pullRequests.runJobs)).toMatchObject([
+      { _tag: "GitHubRequestError", message: expect.stringContaining("403 GET") },
+    ]);
     expect(pullRequests.jobTimes()).toEqual([NOON.getTime() + 2000]);
   }),
 );

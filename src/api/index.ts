@@ -1,4 +1,5 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
+import * as Alchemy from "alchemy";
 import * as Config from "effect/Config";
 import * as Mac from "effect/crypto/Mac";
 import * as Data from "effect/Data";
@@ -18,7 +19,10 @@ import { makeRouteEvent } from "./route_event.ts";
 
 export default class Api extends Cloudflare.Worker<Api>()(
   "Api",
-  { main: import.meta.url },
+  Effect.map(Alchemy.Stage, (stage) => ({
+    main: import.meta.url,
+    env: { OTEL_RESOURCE_ATTRIBUTES: `deployment.environment.name=${stage}` },
+  })),
   Effect.gen(function* () {
     const secret = yield* Config.Redacted("GITHUB_WEBHOOK_SECRET");
     const routeEvent = yield* makeRouteEvent;

@@ -1,4 +1,4 @@
-import { createStackParser, createTransport, Scope } from "@sentry/core";
+import { createStackParser, createTransport, Scope, type StackLineParser } from "@sentry/core";
 import { nodeStackLineParser, ServerRuntimeClient } from "@sentry/core/server";
 import * as Alchemy from "alchemy";
 import * as Config from "effect/Config";
@@ -31,19 +31,20 @@ const DatadogLive = Layer.unwrap(
 const SentryLive = Layer.unwrap(
   Effect.gen(function* () {
     const dsn = yield* Config.option(Config.Redacted("SENTRY_DSN"));
+    const release = yield* Config.option(Config.String("SENTRY_RELEASE"));
     if (Option.isNone(dsn)) return Layer.empty;
 
-    return Alchemy.Telemetry.layer(sentryReporter(dsn.value));
+    return Alchemy.Telemetry.layer(sentryReporter(dsn.value, Option.getOrUndefined(release)));
   }),
 );
 
 /** Built once per event, because a Worker can't finish one request's fetch from another request. */
-const sentryReporter = (dsn: Redacted.Redacted<string>) =>
+const sentryReporter = (dsn: Redacted.Redacted<string>, release: string | undefined) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const environment = yield* Config.String("ALCHEMY_STAGE");
       const client = yield* Effect.acquireRelease(
-        Effect.sync(() => makeSentryClient(Redacted.value(dsn), environment)),
+        Effect.sync(() => makeSentryClient(Redacted.value(dsn), environment, release)),
         (client) => Effect.promise(() => client.flush(2000)),
       );
 
@@ -65,12 +66,14 @@ const sentryReporter = (dsn: Redacted.Redacted<string>) =>
     }),
   );
 
-const makeSentryClient = (dsn: string, environment: string) => {
+const makeSentryClient = (dsn: string, environment: string, release: string | undefined) => {
   const client = new ServerRuntimeClient({
     dsn,
     environment,
+    release,
+    platform: "javascript",
     integrations: [],
-    stackParser: createStackParser(nodeStackLineParser()),
+    stackParser: createStackParser(bundledStackLineParser),
     transport: (options) =>
       createTransport(options, async ({ body }) => {
         const response = await fetch(options.url, { method: "POST", body });
@@ -81,5 +84,21 @@ const makeSentryClient = (dsn: string, environment: string) => {
 
   return client;
 };
+
+const [parserPriority, parseNodeStackLine] = nodeStackLineParser();
+
+/**
+ * Sentry finds a source map by file name, but Cloudflare and local dev name the bundle's files
+ * differently. Effect also adds "(definition)" to some lines, which hides the name from the parser.
+ */
+export const bundledStackLineParser: StackLineParser = [
+  parserPriority,
+  (line) => {
+    const frame = parseNodeStackLine(line.replace(" (definition)", ""));
+    const bundledFile = frame?.filename?.match(/[^/]+\.js$/)?.[0];
+
+    return bundledFile ? { ...frame, filename: `app:///${bundledFile}`, in_app: true } : frame;
+  },
+];
 
 export const TelemetryLive = Layer.mergeAll(DatadogLive, SentryLive);

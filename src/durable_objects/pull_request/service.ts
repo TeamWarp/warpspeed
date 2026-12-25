@@ -63,6 +63,7 @@ export const makePullRequest = Effect.gen(function* () {
           Effect.provide(Teams.layer.pipe(Layer.provideMerge(GitHub.layer(target)))),
           Effect.provideContext(externalServices),
           Effect.catchTag("GitHubRateLimitError", ({ wait }) => waitOutRateLimit(target, wait)),
+          Effect.withErrorReporting,
           Effect.orDie,
         ),
     );
