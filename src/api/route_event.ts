@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Match from "effect/Match";
 import { PullRequest, pullRequestObjectName } from "../durable_objects/pull_request/service.ts";
 import { Repository } from "../durable_objects/repository/service.ts";
-import { queuedPullRequestNumber, type WebhookEvent } from "../github/events.ts";
+import { findAppTag, queuedPullRequestNumber, type WebhookEvent } from "../github/events.ts";
 
 export const makeRouteEvent = Effect.gen(function* () {
   const repositoryObjects = yield* Repository;
@@ -46,6 +46,10 @@ const findPullRequestsOnPayloadOrObject = (
     Match.discriminatorsExhaustive("name")({
       pull_request: ({ payload }) => Effect.succeed([payload.pull_request.number]),
       pull_request_review: ({ payload }) => Effect.succeed([payload.pull_request.number]),
+      pull_request_review_comment: ({ payload }) =>
+        Effect.succeed(findAppTag(event) ? [payload.pull_request.number] : []),
+      issue_comment: ({ payload }) =>
+        Effect.succeed(findAppTag(event) ? [payload.issue.number] : []),
       merge_group: ({ payload }) =>
         Effect.succeed([queuedPullRequestNumber(payload.merge_group.head_ref)]),
       check_suite: ({ payload }) => repositoryObject.findPullRequests(payload.check_suite.head_sha),

@@ -11,6 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
+import { AppSlug } from "../github/app.ts";
 import { decodeEvent, isHandledEvent, type WebhookEvent } from "../github/events.ts";
 import { PullRequestLive } from "../durable_objects/pull_request/service.ts";
 import { RepositoryLive } from "../durable_objects/repository/service.ts";
@@ -26,6 +27,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
   })),
   Effect.gen(function* () {
     const secret = yield* Config.Redacted("GITHUB_WEBHOOK_SECRET");
+    const appSlug = yield* Config.NonEmptyString("GITHUB_APP_SLUG");
     const routeEvent = yield* makeRouteEvent;
 
     return {
@@ -34,7 +36,7 @@ export default class Api extends Cloudflare.Worker<Api>()(
         yield* requireWebhookRoute(request);
 
         const body = yield* readSignedBody(request, secret);
-        const event = yield* readEvent(request, body);
+        const event = yield* readEvent(request, body).pipe(Effect.provideService(AppSlug, appSlug));
         yield* logEvent(event);
         yield* routeEvent(event);
 

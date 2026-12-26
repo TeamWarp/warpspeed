@@ -1,4 +1,5 @@
 import * as Config from "effect/Config";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as KeyFormat from "effect/crypto/KeyFormat";
@@ -47,9 +48,12 @@ const AccessToken = Schema.Struct({
 
 type AccessToken = typeof AccessToken.Type;
 
+const AppDetails = Schema.Struct({ slug: Schema.NonEmptyString });
+
 export class GitHubApp extends Context.Service<
   GitHubApp,
   {
+    getAppSlug(): Effect.Effect<string, GitHubError>;
     tokenFor(installationId: number): Effect.Effect<Redacted.Redacted<string>, GitHubError>;
   }
 >()("warpspeed/github/GitHubApp") {
@@ -62,22 +66,36 @@ export class GitHubApp extends Context.Service<
       const http = yield* gitHubHttpClient;
       const savedTokens = yield* Ref.make(HashMap.empty<number, AccessToken>());
 
-      const requestToken = Effect.fn("GitHubApp.requestToken")(
-        function* (installationId: number) {
+      const requestAsApp = <S extends Schema.ConstraintDecoder<unknown>>(
+        request: HttpClientRequest.HttpClientRequest,
+        schema: S,
+      ) =>
+        Effect.gen(function* () {
           const jwt = yield* signJwt(appId, privateKey);
 
-          return yield* HttpClientRequest.post(
-            `/app/installations/${installationId}/access_tokens`,
-          ).pipe(
+          return yield* request.pipe(
             HttpClientRequest.acceptJson,
             HttpClientRequest.bearerToken(jwt),
             http.execute,
             Effect.flatMap(HttpClientResponse.filterStatusOk),
-            Effect.flatMap(HttpClientResponse.schemaBodyJson(AccessToken, { errors: "all" })),
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(schema, { errors: "all" })),
           );
-        },
-        Effect.provideService(Signature.Signature, signature),
-        Effect.catch(failWithGitHubError),
+        }).pipe(
+          Effect.provideService(Signature.Signature, signature),
+          Effect.catch(failWithGitHubError),
+        );
+
+      const getAppSlug = Effect.fn("GitHubApp.getAppSlug")(function* () {
+        const { slug } = yield* requestAsApp(HttpClientRequest.get("/app"), AppDetails);
+
+        return slug;
+      });
+
+      const requestToken = Effect.fn("GitHubApp.requestToken")((installationId: number) =>
+        requestAsApp(
+          HttpClientRequest.post(`/app/installations/${installationId}/access_tokens`),
+          AccessToken,
+        ),
       );
 
       const tokenFor = Effect.fn("GitHubApp.tokenFor")(function* (installationId: number) {
@@ -92,10 +110,23 @@ export class GitHubApp extends Context.Service<
         return accessToken.token;
       });
 
-      return GitHubApp.of({ tokenFor });
+      return GitHubApp.of({ getAppSlug, tokenFor });
     }),
   ).pipe(Layer.provide(Signature.layerWebCrypto));
 }
+
+export class AppSlug extends Context.Service<AppSlug, string>()("warpspeed/github/AppSlug") {}
+
+/** Only for deploying. The Worker gets the result, so a webhook never has to wait for GitHub. */
+export const AppSlugConfig = ConfigProvider.layerAdd(
+  Effect.gen(function* () {
+    const { getAppSlug } = yield* GitHubApp;
+    const appSlug = yield* getAppSlug().pipe(Effect.mapError(toConfigError));
+
+    return ConfigProvider.fromUnknown({ GITHUB_APP_SLUG: appSlug });
+  }),
+  { asPrimary: true },
+).pipe(Layer.provide(GitHubApp.layer));
 
 /* Helpers */
 
@@ -117,3 +148,10 @@ const signJwt = Effect.fnUntraced(function* (appId: string, key: Signature.Priva
     key,
   });
 });
+
+const toConfigError = (cause: GitHubError) => {
+  const advice = "Check that GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY belong to the same App.";
+  const message = `Couldn't look up the GitHub App. ${advice} ${cause.message}`;
+
+  return new Config.ConfigError(new ConfigProvider.SourceError({ message, cause }));
+};

@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as Logger from "effect/Logger";
 import * as TestClock from "effect/testing/TestClock";
 import type { ReviewOutcome } from "../../src/workflows/review/index.ts";
 import { Reviewer, ReviewerError, type Verdict } from "../../src/workflows/review/reviewer.ts";
-import { effect, effectAt, errorsReportedDuring } from "../support/effect.ts";
+import { effect, effectAt, errorsReportedDuring, logsDuring } from "../support/effect.ts";
 import type { World } from "../support/fake_github.ts";
 import { provideRuntime } from "../support/in_memory.ts";
 import { makeWorld } from "../support/world.ts";
@@ -75,16 +74,6 @@ const makeReviewWorld = Effect.fnUntraced(function* (changes: Partial<World> = {
     answerReview,
     titleOn: (sha: string) => github.checks().findLast(({ commit }) => commit === sha)?.title,
   };
-});
-
-const logsDuring = Effect.fnUntraced(function* (run: Effect.Effect<unknown, unknown>) {
-  const logs: Array<object> = [];
-  const logger = Logger.map(Logger.formatStructured, ({ message, annotations }) =>
-    logs.push({ message, ...annotations }),
-  );
-  yield* Effect.provide(run, Logger.layer([logger]));
-
-  return logs;
 });
 
 const NOON = new Date("2026-01-01T12:00:00Z");
@@ -405,6 +394,43 @@ describe("the outcome of a review", () => {
 
       expect(titleOn("h1")).toBe(APPROVED);
       expect(titleOn("h2")).toBe(REVIEWING);
+    }),
+  );
+
+  test.each<[ReviewOutcome, Effect.Effect<Verdict, ReviewerError>, string]>([
+    ["passed", passes, APPROVED],
+    ["rejected", rejects, WAITING],
+    ["errored", crashes, WAITING],
+  ])(
+    "still counts after pushing another commit and going back: %s",
+    effect(function* (_, verdict, title) {
+      const { reviewedCommits, titleOn, pushCommit, answerReview } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* answerReview("h1", verdict);
+      yield* pushCommit("h2");
+      yield* pushCommit("h1");
+
+      expect(reviewedCommits()).toEqual(["h1", "h2"]);
+      expect(titleOn("h1")).toBe(title);
+    }),
+  );
+
+  test(
+    "is remembered for every commit, not just the latest",
+    effect(function* () {
+      const { reviewedCommits, titleOn, pushCommit, answerReview } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* answerReview("h1", rejects);
+      yield* pushCommit("h2");
+      yield* answerReview("h2", passes);
+      yield* pushCommit("h3");
+      yield* answerReview("h3", rejects);
+      yield* pushCommit("h1");
+      yield* pushCommit("h2");
+
+      expect(reviewedCommits()).toEqual(["h1", "h2", "h3"]);
+      expect(titleOn("h1")).toBe(WAITING);
+      expect(titleOn("h2")).toBe(APPROVED);
     }),
   );
 

@@ -8,9 +8,11 @@ import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import { GitHubApp } from "../../src/github/app.ts";
+import type { Reaction } from "../../src/github/client.ts";
 
 export const INSTALLATION_ID = 7;
 export const REPOSITORY = "acme/app";
+export const APP_SLUG = "acme-reviewer";
 
 const APP_ID = "1234";
 const TOKEN = "installation-token";
@@ -28,6 +30,7 @@ const keys = generateKeyPairSync("rsa", {
 
 export interface World {
   appId: string;
+  appSlug: string;
   privateKey: string;
   permissions: object;
   policy: string | undefined;
@@ -48,6 +51,7 @@ export interface World {
     commit?: string;
   }>;
   readers: ReadonlyArray<string>;
+  deletedComments: ReadonlyArray<string>;
   teams: Readonly<Record<string, ReadonlyArray<string>>>;
   tree: ReadonlyArray<string>;
   requiredChecks: ReadonlyArray<string>;
@@ -69,6 +73,7 @@ export interface PostedCheck {
 export const makeFakeGitHub = (changes: Partial<World> = {}) => {
   const world: World = {
     appId: APP_ID,
+    appSlug: APP_SLUG,
     privateKey: keys.privateKey,
     permissions: { contents: "read", checks: "write", statuses: "read" },
     policy: undefined,
@@ -84,6 +89,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     commits: ["dev"],
     reviews: [],
     readers: [],
+    deletedComments: [],
     teams: {},
     tree: [],
     requiredChecks: [],
@@ -96,6 +102,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
   const requests: Array<string> = [];
   const checks = new Map<number, PostedCheck>();
   const comparisons = new Map<string, Pick<World, "files" | "commits">>();
+  const reactions: Array<ReactionBody["variables"]> = [];
 
   const respondToRequest = Effect.fnUntraced(function* (
     request: HttpClientRequest.HttpClientRequest,
@@ -110,9 +117,10 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     if (!request.headers["user-agent"]) return emptyResponse(403);
 
     const credential = request.headers.authorization?.replace("Bearer ", "") ?? "";
-    if (pathname.startsWith("/app/installations/")) {
+    if (pathname === "/app" || pathname.startsWith("/app/installations/")) {
       const now = yield* Clock.currentTimeMillis;
       if (!isAcceptedJwt(credential, now)) return emptyResponse(401);
+      if (pathname === "/app") return Response.json({ slug: world.appSlug });
 
       return pathname === `/app/installations/${INSTALLATION_ID}/access_tokens`
         ? Response.json(
@@ -142,7 +150,12 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
       return items.slice(start, start + size);
     };
 
-    if (route === "POST /graphql") return answerPullRequestQuery(jsonIn(request));
+    if (route === "POST /graphql") {
+      const body = jsonIn(request);
+      return body.operationName === "AddReaction"
+        ? answerReaction(body)
+        : answerPullRequestQuery(body);
+    }
     if (route === `GET ${repository}/contents/warpspeed.yml`) {
       const { proposedPolicy } = world;
       return proposedPolicy === undefined ? emptyResponse(404) : new Response(proposedPolicy);
@@ -162,6 +175,11 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
         })),
         ...(search.get("page") === "1" ? { files: toComparedFiles(files) } : {}),
       });
+    }
+    const [, collaborator] =
+      /^GET \/repos\/acme\/app\/collaborators\/(.+)\/permission$/.exec(route) ?? [];
+    if (collaborator) {
+      return Response.json({ permission: world.readers.includes(collaborator) ? "read" : "write" });
     }
     if (route.startsWith(`GET ${repository}/git/trees/`)) {
       const tree = world.tree.map((path) => ({ path, type: "blob" }));
@@ -191,6 +209,17 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     }
 
     throw new Error(`The fake GitHub doesn't know ${route}`);
+  };
+
+  const answerReaction = ({ variables }: ReactionBody): Response => {
+    if (world.deletedComments.includes(variables.commentId)) {
+      const message = `Could not resolve to a node with the global id of '${variables.commentId}'`;
+      const errors = [{ type: "NOT_FOUND", message }];
+      return Response.json({ data: { addReaction: null }, errors });
+    }
+
+    reactions.push(variables);
+    return Response.json({ data: { addReaction: { clientMutationId: null } } });
   };
 
   const answerPullRequestQuery = ({ variables }: PullRequestQueryBody): Response => {
@@ -276,9 +305,23 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     world,
     requests,
     checks: () => [...checks.values()],
+    commentsWith: (reaction: Reaction) =>
+      reactions.filter((added) => added.reaction === reaction).map(({ commentId }) => commentId),
     layer: GitHubApp.layer.pipe(Layer.provideMerge(services)),
   };
 };
+
+export const makeCommentPayload = (changes: object = {}) => ({
+  id: 1,
+  node_id: "IC_1",
+  user: { login: "ana", type: "User" },
+  body: `@${APP_SLUG}`,
+  ...changes,
+});
+
+interface ReactionBody {
+  readonly variables: { readonly commentId: string; readonly reaction: Reaction };
+}
 
 interface PullRequestQueryBody {
   readonly variables: {

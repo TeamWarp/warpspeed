@@ -9,7 +9,7 @@ import {
   qualifiesForAutomaticReview,
 } from "../policy/decide_approval.ts";
 import { type Policy, POLICY_PATH } from "../policy/schema.ts";
-import { checkCi, hasCiPassed } from "./check_ci.ts";
+import { checkCi, type Ci, hasCiPassed } from "./check_ci.ts";
 import { describeDecision, describeUnusablePolicy } from "./describe_decision.ts";
 import { gatherFacts } from "./gather_facts.ts";
 import type { History } from "./history.ts";
@@ -45,7 +45,7 @@ const loadAndApplyPolicy = Effect.fnUntraced(
     if (Option.isNone(policy)) return Option.none<Evaluation>();
 
     const facts = yield* gatherFacts(pullRequestNumber, pullRequest, history);
-    return Option.some(yield* applyPolicyToPullRequest(policy.value, pullRequest, facts));
+    return Option.some(yield* applyPolicyToPullRequest(policy.value, pullRequest, facts, history));
   },
   (effect, _, pullRequest) =>
     Effect.catchTag(effect, "InvalidPolicy", ({ message }) =>
@@ -58,14 +58,17 @@ const loadAndApplyPolicy = Effect.fnUntraced(
 );
 
 const applyPolicyToPullRequest = Effect.fnUntraced(
-  function* (policy: Policy, pullRequest: PullRequest, facts: Facts) {
+  function* (policy: Policy, pullRequest: PullRequest, facts: Facts, { hasOpenAppTag }: History) {
     const decision = yield* decideApproval(policy, facts);
     const proposal = changesPolicy(facts)
       ? yield* reviewProposedPolicy(pullRequest)
       : Option.none();
     const needsReview =
-      decision.status === "waiting" && (yield* qualifiesForAutomaticReview(policy, facts));
-    const ci = needsReview ? Option.some(yield* checkCi(policy, pullRequest)) : Option.none();
+      hasOpenAppTag ||
+      (decision.status === "waiting" && (yield* qualifiesForAutomaticReview(policy, facts)));
+    const ci = needsReview
+      ? Option.some(hasOpenAppTag ? NOTHING_TO_WAIT_FOR : yield* checkCi(policy, pullRequest))
+      : Option.none();
 
     return {
       head: facts.revision.head,
@@ -90,5 +93,7 @@ const applyPolicyToPullRequest = Effect.fnUntraced(
       }),
     ),
 );
+
+const NOTHING_TO_WAIT_FOR: Ci = { failed: [], waiting: [] };
 
 const changesPolicy = ({ files }: Facts) => Array.some(files, ({ path }) => path === POLICY_PATH);

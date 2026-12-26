@@ -19,7 +19,7 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
   repository: string,
 ) {
   const [owner, name = ""] = String.split(repository, "/");
-  const client = yield* GraphQLClient.make(GraphQLGroup.make(PullRequestQuery)).pipe(
+  const client = yield* GraphQLClient.make(GraphQLGroup.make(PullRequestQuery, AddReaction)).pipe(
     Effect.provideServiceEffect(
       GraphQLProtocol.GraphQLProtocol,
       GraphQLProtocol.makeHttp({ url: "/graphql" }),
@@ -37,7 +37,13 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
     return yield* toPullRequest(pages);
   });
 
-  return { getPullRequest };
+  const addReaction = Effect.fn("GitHub.addReaction")(
+    (commentId: string, reaction: Reaction) =>
+      Effect.asVoid(client.AddReaction({ commentId, reaction })),
+    Effect.catch(failWithGitHubError),
+  );
+
+  return { getPullRequest, addReaction };
 });
 
 export const hasPullRequestMoved = (before: Position, after: Position) =>
@@ -257,6 +263,30 @@ const PullRequestQuery = GraphQL.query("PullRequest", {
   }),
 });
 
+const Reaction = Schema.Literals([
+  "CONFUSED",
+  "EYES",
+  "HEART",
+  "HOORAY",
+  "LAUGH",
+  "ROCKET",
+  "THUMBS_DOWN",
+  "THUMBS_UP",
+]);
+
+/** GitHub's REST API can't react to a review's summary, but this can. */
+const AddReaction = GraphQL.mutation("AddReaction", {
+  document: `
+    mutation AddReaction($commentId: ID!, $reaction: ReactionContent!) {
+      addReaction(input: { subjectId: $commentId, content: $reaction }) { clientMutationId }
+    }
+  `,
+  variables: { commentId: Schema.String, reaction: Reaction },
+  result: Schema.Struct({
+    addReaction: Schema.NullOr(Schema.Struct({ clientMutationId: Schema.NullOr(Schema.String) })),
+  }),
+});
+
 /* Errors */
 
 export class PullRequestMoved extends Data.TaggedError("PullRequestMoved") {}
@@ -269,4 +299,5 @@ export type Review = typeof Review.Type;
 export type CheckRun = typeof CheckRun.Type;
 export type StatusContext = typeof StatusContext.Type;
 export type StatusCheck = typeof StatusCheck.Type;
+export type Reaction = typeof Reaction.Type;
 export type PullRequest = Effect.Success<ReturnType<typeof toPullRequest>>;

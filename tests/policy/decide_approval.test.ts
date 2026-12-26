@@ -27,7 +27,9 @@ const TestTeams = Layer.succeed(Teams, {
 
 const revision = { base: "main", mergeBase: "m1", head: "h2" };
 const earlierRevision = { ...revision, head: "h1" };
-const passingReview = Option.some({ revision, outcome: "passed" as const });
+const passingReview = { revision, outcome: "passed" as const };
+const rejectedReview = { revision, outcome: "rejected" as const };
+const erroredReview = { revision, outcome: "errored" as const };
 
 const everyChange = { name: "Every change", paths: ["**"], auto_approve: { max_lines: 250 } };
 const payments = { name: "Payments", paths: ["payments/**"], approvers: ["acme/payments"] };
@@ -58,7 +60,7 @@ const smallChange: Facts = {
   files: [changedFile("src/app.ts")],
   hasUnlistedFiles: false,
   approvals: [],
-  review: Option.none(),
+  reviews: [],
 };
 
 const policyWith = (rules: ReadonlyArray<object>) => {
@@ -184,10 +186,10 @@ describe("approvals", () => {
           ),
       });
       const policy = yield* policyWith(rules);
-      const error = yield* decideApproval(policy, { ...smallChange, review: passingReview }).pipe(
-        Effect.provide(missingTeams),
-        Effect.flip,
-      );
+      const error = yield* decideApproval(policy, {
+        ...smallChange,
+        reviews: [passingReview],
+      }).pipe(Effect.provide(missingTeams), Effect.flip);
 
       expect(error).toEqual(new TeamNotFound({ team: "acme/first" }));
     }),
@@ -393,7 +395,18 @@ describe("the bot", () => {
   test(
     "approves a small change once its review passes",
     effect(function* () {
-      const { status } = yield* decisionFor([everyChange], { review: passingReview });
+      const { status } = yield* decisionFor([everyChange], { reviews: [passingReview] });
+
+      expect(status).toBe("approved_by_bot");
+    }),
+  );
+
+  test(
+    "approves when a review errored and another one passed",
+    effect(function* () {
+      const { status } = yield* decisionFor([everyChange], {
+        reviews: [erroredReview, passingReview],
+      });
 
       expect(status).toBe("approved_by_bot");
     }),
@@ -403,7 +416,7 @@ describe("the bot", () => {
     "leaves the approval to people who already gave it",
     effect(function* () {
       const { status } = yield* decisionFor([everyChange], {
-        review: passingReview,
+        reviews: [passingReview],
         approvals: [approval("ana")],
       });
 
@@ -414,17 +427,13 @@ describe("the bot", () => {
   const retargeted = { ...revision, base: "dev" };
 
   test.each<[string, Partial<Facts>]>([
-    ["before a review", { review: Option.none() }],
-    ["after a rejected review", { review: Option.some({ revision, outcome: "rejected" }) }],
-    ["after a review that errored", { review: Option.some({ revision, outcome: "errored" }) }],
-    [
-      "when commits were pushed",
-      { review: Option.some({ revision: earlierRevision, outcome: "passed" }) },
-    ],
-    [
-      "when the target branch changed",
-      { review: Option.some({ revision: retargeted, outcome: "passed" }) },
-    ],
+    ["before a review", { reviews: [] }],
+    ["after a rejected review", { reviews: [rejectedReview] }],
+    ["after a review that errored", { reviews: [erroredReview] }],
+    ["when a review passes after one was rejected", { reviews: [rejectedReview, passingReview] }],
+    ["when a review is rejected after one passed", { reviews: [passingReview, rejectedReview] }],
+    ["when commits were pushed", { reviews: [{ revision: earlierRevision, outcome: "passed" }] }],
+    ["when the target branch changed", { reviews: [{ revision: retargeted, outcome: "passed" }] }],
     ["when a rule doesn't allow it", { files: [changedFile("payments/refund.ts")] }],
     [
       "when the change is too large",
@@ -445,7 +454,7 @@ describe("the bot", () => {
     "doesn't approve %s",
     effect(function* (_, changes) {
       const { status } = yield* decisionFor([everyChange, payments], {
-        review: passingReview,
+        reviews: [passingReview],
         ...changes,
       });
 
@@ -498,7 +507,7 @@ describe("changed files", () => {
   test(
     "need a person when there are none",
     effect(function* () {
-      const { status } = yield* decisionFor([everyChange], { files: [], review: passingReview });
+      const { status } = yield* decisionFor([everyChange], { files: [], reviews: [passingReview] });
 
       expect(status).toBe("waiting");
     }),

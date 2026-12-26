@@ -14,14 +14,15 @@ import { type Evaluation, evaluatePullRequest } from "../../evaluation/evaluate_
 import { isHistoryEvent } from "../../evaluation/history.ts";
 import { GitHubApp } from "../../github/app.ts";
 import { type Check, GitHub, type RepositoryAccess } from "../../github/client.ts";
-import type { WebhookEvent } from "../../github/events.ts";
+import { findAppTag, type WebhookEvent } from "../../github/events.ts";
 import { Teams } from "../../policy/teams.ts";
 import {
   type ReviewOutcome,
   type ReviewRequest,
   ReviewWorkflow,
 } from "../../workflows/review/index.ts";
-import { makeStore } from "./store.ts";
+import { checkAppTags } from "./app_tags.ts";
+import { makeStore, Store } from "./store.ts";
 
 interface Target extends RepositoryAccess {
   readonly repositoryId: number;
@@ -32,8 +33,9 @@ interface Target extends RepositoryAccess {
 const REVIEW_DEADLINE = Duration.minutes(30);
 
 export const makePullRequest = Effect.gen(function* () {
-  const store = yield* makeStore;
-  const externalServices = yield* Effect.context<
+  const store = yield* Store;
+  const services = yield* Effect.context<
+    | Store
     | GitHubApp
     | HttpClient.HttpClient
     | SecureRandom.SecureRandom
@@ -51,8 +53,10 @@ export const makePullRequest = Effect.gen(function* () {
       yield* store.transaction(
         Effect.gen(function* () {
           const { installation, repository } = event.payload;
+          const appTag = findAppTag(event);
 
           if (isHistoryEvent(event)) yield* store.recordEvent(event);
+          if (appTag) yield* store.recordAppTagUnlessSeen(appTag);
 
           // A scheduled job is retried if GitHub is down, and doesn't keep the webhook waiting.
           // The same ID replaces the pending job, so a burst of events becomes one evaluation.
@@ -90,9 +94,16 @@ export const makePullRequest = Effect.gen(function* () {
       (target: Target) =>
         evaluateAndPublishCheck(target).pipe(
           Effect.tap((outcome) => cancelReviewIfNotNeeded(target, outcome)),
-          Effect.flatMap((outcome) => startReviewIfReady(target, outcome)),
+          Effect.tap((outcome) => startReviewIfReady(target, outcome)),
+          // Last, so that a tag we can't check never holds up an approval.
+          Effect.flatMap(checkAppTags),
+          Effect.repeat({ while: ({ hasOpenedAppTag }) => hasOpenedAppTag }),
+          Effect.annotateLogs({
+            "github.repository": target.repository,
+            "github.pull_request": target.pullRequestNumber,
+          }),
           Effect.provide(Teams.layer.pipe(Layer.provideMerge(GitHub.layer(target)))),
-          Effect.provideContext(externalServices),
+          Effect.provideContext(services),
           Effect.catchTag("GitHubRateLimitError", ({ wait }) => waitOutRateLimit(target, wait)),
           Effect.withErrorReporting,
           Effect.orDie,
@@ -103,7 +114,7 @@ export const makePullRequest = Effect.gen(function* () {
       "review-deadline",
       (request: ReviewRequest) =>
         giveUpOnReviewIfUnfinished(request).pipe(
-          Effect.provideContext(externalServices),
+          Effect.provideContext(services),
           Effect.withErrorReporting,
           Effect.orDie,
         ),
@@ -220,6 +231,7 @@ export const makePullRequest = Effect.gen(function* () {
           if (isStale) return false;
 
           yield* store.recordReview({ request, outcome });
+          yield* store.closeOpenAppTags;
           yield* scheduleEvaluation({ ...pullRequest, queuedCommit: null }, Duration.zero);
           return true;
         }),
@@ -248,12 +260,15 @@ export const makePullRequest = Effect.gen(function* () {
 
     const claimReview = Effect.fnUntraced(function* (unclaimed: Omit<ReviewRequest, "reviewId">) {
       const saved = yield* store.findReview;
-      if (saved && Equal.equals(saved.request.revision, unclaimed.revision)) return saved.request;
+      const isSameRevision = saved && Equal.equals(saved.request.revision, unclaimed.revision);
+      const isAskedForAgain = saved?.outcome !== null && (yield* store.hasOpenAppTag);
+      if (isSameRevision && !isAskedForAgain) return saved.request;
 
       const random = yield* SecureRandom.SecureRandom;
       const request = { ...unclaimed, reviewId: yield* random.uuidV4() };
       yield* store.transaction(
         Effect.gen(function* () {
+          if (saved) yield* store.archiveReview(saved);
           yield* store.recordReview({ request, outcome: null });
           yield* reviewDeadlineJob.schedule("review", { after: REVIEW_DEADLINE, payload: request });
         }),
@@ -264,7 +279,7 @@ export const makePullRequest = Effect.gen(function* () {
 
     return { receiveEvent, receiveReview };
   });
-});
+}).pipe(Effect.provideServiceEffect(Store, makeStore));
 
 /* Helpers */
 
@@ -274,6 +289,8 @@ const findQueuedCommit = (event: WebhookEvent): string | null =>
       merge_group: ({ payload }) => payload.merge_group.head_sha,
       pull_request: () => null,
       pull_request_review: () => null,
+      pull_request_review_comment: () => null,
+      issue_comment: () => null,
       check_suite: () => null,
       status: () => null,
     }),

@@ -12,16 +12,36 @@ import { WorkflowEngine } from "effect/workflow";
 const makeStorage = () => {
   const database = new Database(":memory:");
   const entries = new Map<string, unknown>();
+  let transactionFiber: number | undefined;
+
+  /** Alchemy only lets the fiber that started a transaction use the storage during it. */
+  const useStorage = <A>(use: () => A) =>
+    Effect.withFiber<A>(({ id }) =>
+      transactionFiber === undefined || transactionFiber === id
+        ? Effect.sync(use)
+        : Effect.die(new Error("A storage transaction cannot be used by another fiber")),
+    );
+  const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.withFiber<A, E, R>(({ id }) => {
+      const outerFiber = transactionFiber;
+      transactionFiber = id;
+      return Effect.ensuring(
+        effect,
+        Effect.sync(() => {
+          transactionFiber = outerFiber;
+        }),
+      );
+    });
 
   return {
     entries,
-    get: (key: string) => Effect.sync(() => entries.get(key)),
+    get: (key: string) => useStorage(() => entries.get(key)),
     put: (key: string, value: unknown) =>
-      Effect.sync(() => void entries.set(key, structuredClone(value))),
-    delete: (key: string) => Effect.sync(() => entries.delete(key)),
+      useStorage(() => void entries.set(key, structuredClone(value))),
+    delete: (key: string) => useStorage(() => entries.delete(key)),
     list: ({ prefix }: { prefix: string }) =>
-      Effect.sync(() => new Map([...entries].filter(([key]) => key.startsWith(prefix)).sort())),
-    transaction: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+      useStorage(() => new Map([...entries].filter(([key]) => key.startsWith(prefix)).sort())),
+    transaction,
     sql: {
       exec: (query: string, ...bindings: ReadonlyArray<SQLQueryBindings>) =>
         Effect.sync(() => {
@@ -139,6 +159,10 @@ export const inMemoryNamespace = <Shape, R1, R2>(
   return {
     namespace: { getByName: (name: string) => openObject(name).shape } as never,
     keysIn: (name: string) => [...openObject(name).storage.entries.keys()],
+    valuesIn: (name: string, prefix = "") =>
+      [...openObject(name).storage.entries]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([, value]) => value),
     saveIn: (name: string, key: string, value: unknown) =>
       openObject(name).storage.entries.set(key, value),
     objectNamed: (name: string) => openObject(name).shape,

@@ -171,14 +171,20 @@ const botMayApprove = Effect.fnUntraced(function* (
   return !facts.isFork && !reviewSkipsFiles(policy, facts) && Boolean.every(rulesAllowIt);
 });
 
-const hasPassingReview = (facts: Facts) =>
-  isRevisionReviewed(facts) && Option.exists(facts.review, ({ outcome }) => outcome === "passed");
+const hasPassingReview = (facts: Facts) => {
+  const outcomes = Array.map(reviewsOfRevision(facts), Struct.get("outcome"));
 
-const isRevisionReviewed = ({ review, revision }: Facts) =>
-  Option.exists(review, (latest) => Equal.equals(latest.revision, revision));
+  return Array.contains(outcomes, "passed") && !Array.contains(outcomes, "rejected");
+};
 
-const hasReviewVerdict = ({ review }: Facts) =>
-  Option.exists(review, ({ outcome }) => outcome !== "errored");
+const isRevisionReviewed = (facts: Facts) =>
+  Array.isReadonlyArrayNonEmpty(reviewsOfRevision(facts));
+
+const reviewsOfRevision = ({ reviews, revision }: Facts) =>
+  Array.filter(reviews, (review) => Equal.equals(review.revision, revision));
+
+const hasReviewVerdict = ({ reviews }: Facts) =>
+  Array.some(reviews, ({ outcome }) => outcome !== "errored");
 
 const reviewSkipsFiles = (policy: Policy, facts: Facts) =>
   Array.some(changedPaths(facts), matchesAnyPattern(policy.review_policy.ignore_paths));
@@ -261,7 +267,7 @@ export const Facts = Schema.Struct({
   files: Schema.Array(ChangedFile),
   hasUnlistedFiles: Schema.Boolean,
   approvals: Schema.Array(Approval),
-  review: Schema.Option(Review),
+  reviews: Schema.Array(Review),
 });
 
 const Requirement = Schema.Struct({

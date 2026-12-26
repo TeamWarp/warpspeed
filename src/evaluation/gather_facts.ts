@@ -36,7 +36,7 @@ export const gatherFacts = Effect.fn("gatherFacts")(function* (
     approvals: Array.map(standingApprovals(pullRequest.reviews), (review) =>
       toApproval(review, revision, history),
     ),
-    review: history.review,
+    reviews: history.reviews,
   } satisfies Facts;
 });
 

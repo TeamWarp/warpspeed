@@ -12,6 +12,7 @@ import * as String from "effect/String";
 import { failWithGitHubError } from "./http.ts";
 
 const PAGE_SIZE = 100;
+const WRITE_PERMISSIONS = ["admin", "write"];
 
 export interface PublishedCheck {
   readonly id: number;
@@ -93,6 +94,16 @@ export const makeRestApi = (http: HttpClient.HttpClient, repository: string, che
     );
   }, Effect.catch(failWithGitHubError));
 
+  const canWrite = Effect.fn("GitHub.canWrite")(
+    (login: string) =>
+      getJson(`${repo}/collaborators/${login}/permission`, Collaborator).pipe(
+        Effect.map(({ permission }) => Array.contains(WRITE_PERMISSIONS, permission)),
+        noneIfMissing,
+        Effect.map(Option.getOrElse(() => false)),
+      ),
+    Effect.catch(failWithGitHubError),
+  );
+
   const listFiles = Effect.fn("GitHub.listFiles")(function* (commit: string) {
     const { truncated, tree } = yield* getJson(`${repo}/git/trees/${commit}`, Tree, {
       recursive: 1,
@@ -148,6 +159,7 @@ export const makeRestApi = (http: HttpClient.HttpClient, repository: string, che
     listChangedFiles,
     compareCommits,
     listTeamMembers,
+    canWrite,
     listFiles,
     publishCheck,
   };
@@ -190,6 +202,8 @@ const Comparison = Schema.Struct({
 });
 
 const Member = Schema.Struct({ login: Schema.String });
+
+const Collaborator = Schema.Struct({ permission: Schema.String });
 
 const Tree = Schema.Struct({
   truncated: Schema.Boolean,

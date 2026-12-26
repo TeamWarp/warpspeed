@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as ErrorReporter from "effect/ErrorReporter";
+import * as Logger from "effect/Logger";
 import type * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -29,4 +30,14 @@ export const errorsReportedDuring = Effect.fnUntraced(function* (run: Effect.Eff
   yield* Effect.exit(run).pipe(Effect.provide(ErrorReporter.layer([reporter])));
 
   return reported;
+});
+
+export const logsDuring = Effect.fnUntraced(function* (run: Effect.Effect<unknown, unknown>) {
+  const logs: Array<object> = [];
+  const logger = Logger.map(Logger.formatStructured, ({ message, annotations }) =>
+    logs.push({ message, ...annotations }),
+  );
+  yield* Effect.provide(run, Logger.layer([logger]));
+
+  return logs;
 });

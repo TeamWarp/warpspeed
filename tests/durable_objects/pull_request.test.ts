@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import { effect } from "../support/effect.ts";
-import type { World } from "../support/fake_github.ts";
+import { makeCommentPayload, type World } from "../support/fake_github.ts";
 import { makeWorld } from "../support/world.ts";
 
 const policyWith = (rules: string, mode = "enforce") => `
@@ -52,7 +52,7 @@ const makePullRequestWorld = Effect.fnUntraced(function* (changes: Partial<World
     world.reviews = [...world.reviews, { id, login, commit: world.head }];
     yield* sendWebhook("pull_request_review", {
       ...pullRequestEvent("submitted", login),
-      review: { id },
+      review: makeCommentPayload({ id, body: null }),
     });
   });
   const openPullRequest = Effect.andThen(
@@ -173,7 +173,7 @@ describe("the check", () => {
       world.reviews = [{ id: 1, login: "ana", state: "DISMISSED" }];
       yield* sendWebhook("pull_request_review", {
         ...pullRequestEvent("dismissed"),
-        review: { id: 1 },
+        review: makeCommentPayload({ id: 1, body: null }),
       });
       yield* runJobs;
 

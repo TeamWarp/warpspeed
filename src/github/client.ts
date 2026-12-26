@@ -7,7 +7,12 @@ import * as Layer from "effect/Layer";
 import type * as Option from "effect/Option";
 import * as String from "effect/String";
 import { GitHubApp } from "./app.ts";
-import { makeGraphQlApi, type PullRequest, type PullRequestMoved } from "./graphql.ts";
+import {
+  makeGraphQlApi,
+  type PullRequest,
+  type PullRequestMoved,
+  type Reaction,
+} from "./graphql.ts";
 import { type GitHubError, gitHubHttpClient } from "./http.ts";
 import {
   type ChangedFile,
@@ -23,6 +28,7 @@ export type {
   Account,
   CheckRun,
   PullRequest,
+  Reaction,
   Review,
   StatusCheck,
   StatusContext,
@@ -57,6 +63,8 @@ export class GitHub extends Context.Service<
       GitHubError
     >;
     listTeamMembers(team: Team): Effect.Effect<Option.Option<ReadonlyArray<string>>, GitHubError>;
+    canWrite(login: string): Effect.Effect<boolean, GitHubError>;
+    addReaction(commentId: string, reaction: Reaction): Effect.Effect<void, GitHubError>;
     listFiles(commit: string): Effect.Effect<Option.Option<ReadonlyArray<string>>, GitHubError>;
     publishCheck(
       commit: string,

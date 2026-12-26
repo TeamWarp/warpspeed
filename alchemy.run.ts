@@ -1,7 +1,9 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Alchemy from "alchemy";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import Api from "./src/api/index.ts";
+import { AppSlugConfig } from "./src/github/app.ts";
 
 export default Alchemy.Stack(
   "warpspeed",
@@ -11,6 +13,8 @@ export default Alchemy.Stack(
   },
   Effect.gen(function* () {
     const api = yield* Api;
-    return { url: api.url };
-  }),
+    const appSlug = yield* Config.NonEmptyString("GITHUB_APP_SLUG");
+
+    return { url: api.url, tag: `@${appSlug}` };
+  }).pipe(Effect.provide(AppSlugConfig)),
 );

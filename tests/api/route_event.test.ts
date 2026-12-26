@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import { isHandledEvent, type WebhookEvent } from "../../src/github/events.ts";
 import { effect } from "../support/effect.ts";
+import { APP_SLUG, makeCommentPayload } from "../support/fake_github.ts";
 import { makeWorld } from "../support/world.ts";
 
 const pullRequestPayload = (
@@ -19,9 +20,28 @@ const mergeGroupPayload = (base: string, pullRequestNumber: number) => ({
   },
 });
 
+const issueCommentPayload = (body: string) => ({
+  action: "created",
+  issue: { number: 1, pull_request: {} },
+  comment: makeCommentPayload({ body }),
+});
+
+const diffCommentPayload = (body: string) => ({
+  ...pullRequestPayload(1, "aaa"),
+  action: "created",
+  comment: makeCommentPayload({ body }),
+});
+
+const TAG = `@${APP_SLUG}`;
+
 const samplePayloads: Record<WebhookEvent["name"], object> = {
   pull_request: pullRequestPayload(1, "aaa"),
-  pull_request_review: { ...pullRequestPayload(1, "aaa"), review: { id: 1 } },
+  pull_request_review: {
+    ...pullRequestPayload(1, "aaa"),
+    review: makeCommentPayload({ body: null }),
+  },
+  pull_request_review_comment: diffCommentPayload(TAG),
+  issue_comment: issueCommentPayload(TAG),
   merge_group: mergeGroupPayload("main", 1),
   check_suite: { check_suite: { head_sha: "aaa" } },
   status: { sha: "aaa" },
@@ -95,6 +115,36 @@ describe("an event about a pull request", () => {
       yield* sendWebhook("pull_request", pullRequestPayload(1, "aaa"), { repositoryId: 43 });
 
       expect(pullRequests.names()).toEqual(["42/1", "43/1"]);
+    }),
+  );
+});
+
+describe("a comment", () => {
+  test.each([
+    ["issue_comment", issueCommentPayload(TAG)],
+    ["pull_request_review_comment", diffCommentPayload(TAG)],
+  ])(
+    "reaches its pull request if it tags the App, which only saves the tag: %s",
+    effect(function* (name, fields) {
+      const { sendWebhook, pullRequests } = yield* makeWorld();
+
+      expect(yield* sendWebhook(name, fields)).toEqual([1]);
+      expect(pullRequests.keysIn("42/1")).toEqual(["app-tag:IC_1"]);
+    }),
+  );
+
+  test.each<[string, (body: string) => object]>([
+    ["issue_comment", issueCommentPayload],
+    ["pull_request_review_comment", diffCommentPayload],
+  ])(
+    "never reaches its pull request without a tag, or if it tags someone else: %s",
+    effect(function* (name, payloadWith) {
+      const { sendWebhook, pullRequests } = yield* makeWorld();
+
+      expect(yield* sendWebhook(name, payloadWith("Looks good"))).toEqual([]);
+      expect(yield* sendWebhook(name, payloadWith("@ana can you look?"))).toEqual([]);
+      expect(yield* sendWebhook(name, payloadWith("@some-other-app review"))).toEqual([]);
+      expect(pullRequests.names()).toEqual([]);
     }),
   );
 });

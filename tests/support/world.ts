@@ -3,6 +3,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { AppSlug } from "../../src/github/app.ts";
 import { decodeEvent } from "../../src/github/events.ts";
 import { makePullRequest } from "../../src/durable_objects/pull_request/service.ts";
 import { makeRepository } from "../../src/durable_objects/repository/service.ts";
@@ -77,7 +78,9 @@ export const makeWorld = Effect.fnUntraced(function* (changes: Partial<World> = 
       action: "synchronize",
       ...fields,
     });
-    const event = yield* decodeEvent({ name, delivery, payload });
+    const event = yield* decodeEvent({ name, delivery, payload }).pipe(
+      Effect.provideService(AppSlug, github.world.appSlug),
+    );
 
     return yield* routeEvent(event);
   }, provideRuntime);
