@@ -1,3 +1,4 @@
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { flow } from "effect/Function";
 import * as HttpClient from "effect/http/HttpClient";
@@ -20,8 +21,15 @@ const addGitHubUrlAndHeaders = flow(
 const isTooManyRequests = (result: unknown) =>
   Predicate.hasProperty(result, "status") && result.status === 429;
 
+/** GitHub can do the work and still answer with an error, so repeating can do the work twice. */
+export const IsSafeToRepeat = Context.Reference<boolean>("warpspeed/github/IsSafeToRepeat", {
+  defaultValue: () => true,
+});
+
 const retryUnlessRateLimited = Schedule.exponential("200 millis").pipe(
-  Schedule.while(({ input }) => !isTooManyRequests(input)),
+  Schedule.while(({ input }) =>
+    Effect.map(IsSafeToRepeat, (isSafeToRepeat) => isSafeToRepeat && !isTooManyRequests(input)),
+  ),
 );
 
 const traceRateLimitHeaders = Effect.provideService(

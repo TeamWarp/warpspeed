@@ -180,7 +180,7 @@ const hasPassingReview = (facts: Facts) => {
 const isRevisionReviewed = (facts: Facts) =>
   Array.isReadonlyArrayNonEmpty(reviewsOfRevision(facts));
 
-const reviewsOfRevision = ({ reviews, revision }: Facts) =>
+export const reviewsOfRevision = ({ reviews, revision }: Facts) =>
   Array.filter(reviews, (review) => Equal.equals(review.revision, revision));
 
 const hasReviewVerdict = ({ reviews }: Facts) =>

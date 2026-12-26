@@ -3,6 +3,7 @@ import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as GraphQL from "effect/graphql/GraphQL";
 import * as GraphQLClient from "effect/graphql/GraphQLClient";
+import type { GraphQLClientError } from "effect/graphql/GraphQLClientError";
 import * as GraphQLGroup from "effect/graphql/GraphQLGroup";
 import * as GraphQLProtocol from "effect/graphql/GraphQLProtocol";
 import * as HttpClient from "effect/http/HttpClient";
@@ -12,20 +13,24 @@ import * as Stream from "effect/Stream";
 import * as String from "effect/String";
 import * as Struct from "effect/Struct";
 import { POLICY_PATH } from "../policy/schema.ts";
-import { failWithGitHubError } from "./http.ts";
+import { failWithGitHubError, IsSafeToRepeat } from "./http.ts";
 
 export const makeGraphQlApi = Effect.fnUntraced(function* (
   http: HttpClient.HttpClient,
   repository: string,
 ) {
   const [owner, name = ""] = String.split(repository, "/");
-  const client = yield* GraphQLClient.make(GraphQLGroup.make(PullRequestQuery, AddReaction)).pipe(
+  const client = yield* GraphQLClient.make(
+    GraphQLGroup.make(PullRequestQuery, AddReaction, CommentsQuery, AddComment, UpdateComment),
+  ).pipe(
     Effect.provideServiceEffect(
       GraphQLProtocol.GraphQLProtocol,
       GraphQLProtocol.makeHttp({ url: "/graphql" }),
     ),
     Effect.provideService(HttpClient.HttpClient, http),
   );
+
+  /* Public */
 
   const getPullRequest = Effect.fn("GitHub.getPullRequest")(function* (pullRequestNumber: number) {
     const pages = yield* Stream.paginate(FIRST_PAGE, (cursors) =>
@@ -43,7 +48,62 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
     Effect.catch(failWithGitHubError),
   );
 
-  return { getPullRequest, addReaction };
+  const publishComment = Effect.fn("GitHub.publishComment")(function* (
+    pullRequestNumber: number,
+    commentName: string,
+    body: string,
+    previous: PublishedComment | undefined,
+  ) {
+    const marker = `<!-- warpspeed:${commentName} -->`;
+    const markedBody = `${marker}\n${body}`;
+    const updatedId = previous ? yield* updateComment(previous.id, markedBody) : Option.none();
+    if (Option.isSome(updatedId)) return { id: updatedId.value, body };
+
+    const { pullRequestId, comments } = yield* listComments(pullRequestNumber);
+    const existing = Array.findFirst(
+      comments,
+      (comment) => comment.viewerDidAuthor && comment.body.startsWith(marker),
+    );
+    if (Option.isSome(existing)) {
+      yield* updateComment(existing.value.id, markedBody);
+      return { id: existing.value.id, body };
+    }
+
+    return { id: yield* createComment(pullRequestId, markedBody), body };
+  }, Effect.catch(failWithGitHubError));
+
+  /* Private */
+
+  const listComments = Effect.fnUntraced(function* (pullRequestNumber: number) {
+    const pages = yield* Stream.paginate(
+      null as string | null,
+      Effect.fnUntraced(function* (after) {
+        const page = yield* client.Comments({ owner, name, number: pullRequestNumber, after });
+        const { pullRequest } = page.repository;
+
+        return [[pullRequest], nextCursor(pullRequest.comments.pageInfo)] as const;
+      }),
+    ).pipe(Stream.runCollect);
+
+    return {
+      pullRequestId: Array.getUnsafe(pages, 0).id,
+      comments: Array.flatMap(pages, ({ comments }) => comments.nodes),
+    };
+  });
+
+  const createComment = (pullRequestId: string, body: string) =>
+    client.AddComment({ pullRequestId, body }).pipe(
+      Effect.provideService(IsSafeToRepeat, false),
+      Effect.map(({ addComment }) => addComment.commentEdge.node.id),
+    );
+
+  const updateComment = (commentId: string, body: string) =>
+    client.UpdateComment({ commentId, body }).pipe(
+      Effect.as(Option.some(commentId)),
+      Effect.catchIf(isNotFound, () => Effect.succeedNone),
+    );
+
+  return { getPullRequest, addReaction, publishComment };
 });
 
 export const hasPullRequestMoved = (before: Position, after: Position) =>
@@ -74,6 +134,13 @@ const cursorsAfter = (page: PullRequestPage, current: Cursors): Option.Option<Cu
     rulesAfter: rules.pageInfo.endCursor ?? current.rulesAfter,
   });
 };
+
+const nextCursor = ({ hasNextPage, endCursor }: PageInfo) =>
+  hasNextPage ? Option.fromNullishOr(endCursor) : Option.none();
+
+const isNotFound = ({ reason }: GraphQLClientError) =>
+  reason._tag === "ResponseError" &&
+  Array.some(reason.errors, ({ type }) => type === "NOT_FOUND");
 
 const toPullRequest = Effect.fnUntraced(function* (pages: ReadonlyArray<PullRequestPage>) {
   const { id, policyFile, pullRequest } = Array.getUnsafe(pages, 0).repository;
@@ -122,14 +189,13 @@ const requiredChecksIn = ({ parameters }: BranchRule) =>
 
 /* Schemas */
 
+const PageInfo = Schema.Struct({
+  hasNextPage: Schema.Boolean,
+  endCursor: Schema.NullOr(Schema.String),
+});
+
 const listOf = <Node extends Schema.Top>(node: Node) =>
-  Schema.Struct({
-    nodes: Schema.Array(node),
-    pageInfo: Schema.Struct({
-      hasNextPage: Schema.Boolean,
-      endCursor: Schema.NullOr(Schema.String),
-    }),
-  });
+  Schema.Struct({ nodes: Schema.Array(node), pageInfo: PageInfo });
 
 /** GitHub cuts large files short, and a policy that's missing its last rules would allow too much. */
 const PolicyFile = Schema.Struct({
@@ -287,12 +353,81 @@ const AddReaction = GraphQL.mutation("AddReaction", {
   }),
 });
 
+const Comment = Schema.Struct({
+  id: Schema.String,
+  body: Schema.String,
+  viewerDidAuthor: Schema.Boolean,
+});
+
+const CommentsQuery = GraphQL.query("Comments", {
+  document: `
+    query Comments($owner: String!, $name: String!, $number: Int!, $after: String) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          id
+          comments(first: 100, after: $after) {
+            nodes { id body viewerDidAuthor }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }
+    }
+  `,
+  variables: {
+    owner: Schema.String,
+    name: Schema.String,
+    number: Schema.Int,
+    after: Schema.NullOr(Schema.String),
+  },
+  result: Schema.Struct({
+    repository: Schema.Struct({
+      pullRequest: Schema.Struct({ id: Schema.String, comments: listOf(Comment) }),
+    }),
+  }),
+});
+
+const AddComment = GraphQL.mutation("AddComment", {
+  document: `
+    mutation AddComment($pullRequestId: ID!, $body: String!) {
+      addComment(input: { subjectId: $pullRequestId, body: $body }) {
+        commentEdge { node { id } }
+      }
+    }
+  `,
+  variables: { pullRequestId: Schema.String, body: Schema.String },
+  result: Schema.Struct({
+    addComment: Schema.Struct({
+      commentEdge: Schema.Struct({ node: Schema.Struct({ id: Schema.String }) }),
+    }),
+  }),
+});
+
+const UpdateComment = GraphQL.mutation("UpdateComment", {
+  document: `
+    mutation UpdateComment($commentId: ID!, $body: String!) {
+      updateIssueComment(input: { id: $commentId, body: $body }) { clientMutationId }
+    }
+  `,
+  variables: { commentId: Schema.String, body: Schema.String },
+  result: Schema.Struct({
+    updateIssueComment: Schema.NullOr(
+      Schema.Struct({ clientMutationId: Schema.NullOr(Schema.String) }),
+    ),
+  }),
+});
+
 /* Errors */
 
 export class PullRequestMoved extends Data.TaggedError("PullRequestMoved") {}
 
 /* Types */
 
+export interface PublishedComment {
+  readonly id: string;
+  readonly body: string;
+}
+
+type PageInfo = typeof PageInfo.Type;
 type BranchRule = typeof BranchRule.Type;
 export type Account = typeof Account.Type;
 export type Review = typeof Review.Type;

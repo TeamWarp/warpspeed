@@ -368,19 +368,36 @@ test(
 );
 
 describe("the outcome of a review", () => {
-  test.each<[ReviewOutcome, Effect.Effect<Verdict, ReviewerError>, object]>([
-    ["passed", passes, { status: "completed", conclusion: "success", title: APPROVED }],
-    ["rejected", rejects, { status: "queued", title: WAITING }],
-    ["errored", crashes, { status: "queued", title: WAITING }],
+  test.each<[ReviewOutcome, Effect.Effect<Verdict, ReviewerError>, object, string]>([
+    [
+      "passed",
+      passes,
+      { status: "completed", conclusion: "success", title: APPROVED },
+      "The review of `h1` passed, so nobody else has to approve.",
+    ],
+    [
+      "rejected",
+      rejects,
+      { status: "queued", title: WAITING },
+      "The review of `h1` asked for a person to look at it.",
+    ],
+    [
+      "errored",
+      crashes,
+      { status: "queued", title: WAITING },
+      "The review of `h1` didn't finish, so this needs a person.",
+    ],
   ])(
-    "decides the check: %s",
-    effect(function* (_, verdict, expected) {
+    "decides the check, which explains it: %s",
+    effect(function* (_, verdict, expected, explanation) {
       const { github, pushCommit, answerReview } = yield* makeReviewWorld();
       yield* pushCommit("h1");
       expect(github.checks()).toMatchObject([{ status: "queued", title: REVIEWING }]);
+      expect(github.checks()[0]?.summary).toStartWith("A review of `h1` is running.");
 
       yield* answerReview("h1", verdict);
       expect(github.checks()).toMatchObject([expected]);
+      expect(github.checks()[0]?.summary).toStartWith(explanation);
     }),
   );
 

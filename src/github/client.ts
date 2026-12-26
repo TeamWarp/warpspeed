@@ -9,6 +9,7 @@ import * as String from "effect/String";
 import { GitHubApp } from "./app.ts";
 import {
   makeGraphQlApi,
+  type PublishedComment,
   type PullRequest,
   type PullRequestMoved,
   type Reaction,
@@ -27,6 +28,7 @@ export { hasPullRequestMoved, PullRequestMoved } from "./graphql.ts";
 export type {
   Account,
   CheckRun,
+  PublishedComment,
   PullRequest,
   Reaction,
   Review,
@@ -65,6 +67,12 @@ export class GitHub extends Context.Service<
     listTeamMembers(team: Team): Effect.Effect<Option.Option<ReadonlyArray<string>>, GitHubError>;
     canWrite(login: string): Effect.Effect<boolean, GitHubError>;
     addReaction(commentId: string, reaction: Reaction): Effect.Effect<void, GitHubError>;
+    publishComment(
+      pullRequestNumber: number,
+      commentName: string,
+      body: string,
+      previous: PublishedComment | undefined,
+    ): Effect.Effect<PublishedComment, GitHubError>;
     listFiles(commit: string): Effect.Effect<Option.Option<ReadonlyArray<string>>, GitHubError>;
     publishCheck(
       commit: string,

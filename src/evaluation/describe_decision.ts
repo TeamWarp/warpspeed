@@ -1,20 +1,36 @@
 import * as Array from "effect/Array";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
-import type { Check } from "../github/client.ts";
-import type { Decision, Requirement } from "../policy/decide_approval.ts";
+import * as String from "effect/String";
+import * as Struct from "effect/Struct";
+import {
+  type Decision,
+  type Facts,
+  type Requirement,
+  type Review,
+  reviewsOfRevision,
+} from "../policy/decide_approval.ts";
 import { type Policy, POLICY_PATH } from "../policy/schema.ts";
 import { type Ci, hasCiPassed } from "./check_ci.ts";
 import type { Proposal } from "./policy_file.ts";
 
-type TitleAndState = Pick<Check, "title" | "state">;
+export interface Description {
+  readonly state: "pending" | "success" | "neutral" | "action_required";
+  readonly title: string;
+  readonly summary: string;
+}
+
+type TitleAndState = Pick<Description, "title" | "state">;
+
+const LONGEST_QUOTE = 10_000;
 
 export const describeDecision = (
+  facts: Facts,
   decision: Decision,
   mode: Policy["mode"],
   proposal: Option.Option<Proposal>,
   ci: Option.Option<Ci>,
-): Check => {
+): Description => {
   const { title, state } = chooseTitleAndState(decision, proposal, ci);
 
   return {
@@ -24,12 +40,16 @@ export const describeDecision = (
       mode === "observe" ? Option.some("Observe mode: this shows what the policy would decide, and never blocks a merge.") : Option.none(),
       Option.map(proposal, ({ message }) => codeBlock(message)),
       Option.flatMap(ci, describeCi),
-      Option.some(requirementsTable(decision.requirements)),
+      describeReview(facts, decision, Option.exists(ci, hasCiPassed)),
+      Option.some(requirementsTable(decision)),
     ]).join("\n\n"),
   };
 };
 
-export const describeUnusablePolicy = (details: string, mode: Policy["mode"] = "enforce"): Check => ({
+export const describeUnusablePolicy = (
+  details: string,
+  mode: Policy["mode"] = "enforce",
+): Description => ({
   state: stateForMode(mode, "action_required"),
   title: `${POLICY_PATH} can't be used`,
   summary: codeBlock(details),
@@ -37,12 +57,69 @@ export const describeUnusablePolicy = (details: string, mode: Policy["mode"] = "
 
 /* Helpers */
 
-const codeBlock = (text: string) => `\`\`\`\n${text}\n\`\`\``;
+const codeBlock = (text: string) => {
+  const quote = shorten(text);
+  const fence = "`".repeat(Math.max(3, longestBacktickRun(quote) + 1));
 
-const requirementsTable = (requirements: ReadonlyArray<Requirement>) =>
-  ["| Rule | Approvals |", "| --- | --- |", ...Array.map(requirements, requirementRow)].join("\n");
+  return `${fence}\n${quote}\n${fence}`;
+};
 
-const stateForMode = (mode: Policy["mode"], state: Check["state"]) =>
+const shorten = (text: string) => {
+  if (text.length <= LONGEST_QUOTE) return text;
+
+  const start = String.toWellFormed(String.takeLeft(text, LONGEST_QUOTE));
+  return `${start}\n… the rest is too long to show`;
+};
+
+const longestBacktickRun = (text: string) =>
+  Array.reduce(Array.fromIterable(String.matchAll(text, /`+/g)), 0, (longest, [run]) =>
+    Math.max(longest, run.length),
+  );
+
+const describeReview = (facts: Facts, { status }: Decision, isReviewing: boolean) => {
+  const outcomes = Array.map(reviewsOfRevision(facts), Struct.get("outcome"));
+  const commit = `\`${String.takeLeft(facts.revision.head, 7)}\``;
+  if (Array.isReadonlyArrayEmpty(outcomes)) {
+    return isReviewing ? Option.some(`A review of ${commit} is running.`) : Option.none();
+  }
+
+  const result = `The review of ${commit} ${describeOutcomes(outcomes, status, isReviewing)}`;
+  return Option.some(isReviewing ? `${result} It's being reviewed again.` : result);
+};
+
+const describeOutcomes = (
+  outcomes: ReadonlyArray<Review["outcome"]>,
+  status: Decision["status"],
+  isReviewing: boolean,
+) => {
+  if (Array.contains(outcomes, "rejected")) {
+    const stands = status === "waiting" ? " That stands until there's a new commit." : "";
+    return `asked for a person to look at it.${stands}`;
+  }
+  if (Array.contains(outcomes, "passed")) {
+    return Match.value(status).pipe(
+      Match.when("approved_by_bot", () => "passed, so nobody else has to approve."),
+      Match.when("waiting", () => "passed, but this change still needs a person."),
+      Match.when("approved_by_people", () => "passed."),
+      Match.exhaustive,
+    );
+  }
+
+  const needsPerson = status === "waiting" && !isReviewing;
+  return needsPerson ? "didn't finish, so this needs a person." : "didn't finish.";
+};
+
+const requirementsTable = ({ status, requirements }: Decision) => {
+  const rows = Array.map(requirements, (requirement) =>
+    status === "approved_by_bot" && requirement.status !== "met"
+      ? coveredRow(requirement)
+      : requirementRow(requirement),
+  );
+
+  return ["| Rule | Approvals |", "| --- | --- |", ...rows].join("\n");
+};
+
+const stateForMode = (mode: Policy["mode"], state: Description["state"]) =>
   mode === "observe" ? "neutral" : state;
 
 const chooseTitleAndState = (
@@ -102,6 +179,8 @@ const approversStillNeeded = ({ from, needed, approvedBy }: Requirement) => {
 const nameApprovers = (from: Requirement["from"]) =>
   from === "anyone" ? "anyone who isn't an author" : from.join(" or ");
 
+const coveredRow = ({ rule }: Requirement) => `| ✅ ${tableCell(rule)} | Covered by the review |`;
+
 const requirementRow = ({ rule, from, needed, approvedBy, status }: Requirement) => {
   const icon = Match.value(status).pipe(
     Match.when("met", () => "✅"),
@@ -115,5 +194,7 @@ const requirementRow = ({ rule, from, needed, approvedBy, status }: Requirement)
       : `${approvedBy.length} of ${needed} from ${nameApprovers(from)}`;
   const names = approvedBy.length > 0 ? ` (${approvedBy.join(", ")})` : "";
 
-  return `| ${icon} ${rule.replaceAll("|", "\\|")} | ${progress}${names} |`;
+  return `| ${icon} ${tableCell(rule)} | ${progress}${names} |`;
 };
+
+const tableCell = String.replaceAll("|", "\\|");

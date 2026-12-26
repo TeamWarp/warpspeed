@@ -17,10 +17,12 @@ export const APP_SLUG = "acme-reviewer";
 const APP_ID = "1234";
 const TOKEN = "installation-token";
 const REPOSITORY_ID = 42;
+const PULL_REQUEST_ID = "PR_1";
 
 const FILES_IN_A_COMPARISON = 300;
 const LINES_IN_A_COMPARISON = 20_000;
 const LONGEST_TEXT = 512_000;
+const LONGEST_SUMMARY = 65_535;
 
 const keys = generateKeyPairSync("rsa", {
   modulusLength: 2048,
@@ -52,13 +54,21 @@ export interface World {
   }>;
   readers: ReadonlyArray<string>;
   deletedComments: ReadonlyArray<string>;
+  comments: ReadonlyArray<Comment>;
   teams: Readonly<Record<string, ReadonlyArray<string>>>;
   tree: ReadonlyArray<string>;
   requiredChecks: ReadonlyArray<string>;
   checkRuns: ReadonlyArray<{ name: string; status?: string; conclusion?: string }>;
   statuses: ReadonlyArray<{ context: string; state: string }>;
   outages: Array<number | (() => Response)>;
+  loseAnswerTo: string | undefined;
   beforeEach: (request: string) => void;
+}
+
+interface Comment {
+  readonly id: string;
+  readonly body: string;
+  readonly viewerDidAuthor: boolean;
 }
 
 export interface PostedCheck {
@@ -90,19 +100,22 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     reviews: [],
     readers: [],
     deletedComments: [],
+    comments: [],
     teams: {},
     tree: [],
     requiredChecks: [],
     checkRuns: [],
     statuses: [],
     outages: [],
+    loseAnswerTo: undefined,
     beforeEach: () => {},
     ...changes,
   };
   const requests: Array<string> = [];
+  const operations: Array<string> = [];
   const checks = new Map<number, PostedCheck>();
   const comparisons = new Map<string, Pick<World, "files" | "commits">>();
-  const reactions: Array<ReactionBody["variables"]> = [];
+  const reactions: Array<ReactionVariables> = [];
 
   const respondToRequest = Effect.fnUntraced(function* (
     request: HttpClientRequest.HttpClientRequest,
@@ -150,12 +163,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
       return items.slice(start, start + size);
     };
 
-    if (route === "POST /graphql") {
-      const body = jsonIn(request);
-      return body.operationName === "AddReaction"
-        ? answerReaction(body)
-        : answerPullRequestQuery(body);
-    }
+    if (route === "POST /graphql") return answerOperation(jsonIn(request));
     if (route === `GET ${repository}/contents/warpspeed.yml`) {
       const { proposedPolicy } = world;
       return proposedPolicy === undefined ? emptyResponse(404) : new Response(proposedPolicy);
@@ -196,6 +204,8 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     const [, existing] = /^PATCH \/repos\/acme\/app\/check-runs\/(\d+)$/.exec(route) ?? [];
     if (existing || route === `POST ${repository}/check-runs`) {
       const body: CheckRunBody = jsonIn(request);
+      if (body.output.summary.length > LONGEST_SUMMARY) return emptyResponse(422);
+
       const id = existing ? Number(existing) : checks.size + 1;
       const previous = checks.get(id);
       checks.set(id, {
@@ -211,18 +221,54 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     throw new Error(`The fake GitHub doesn't know ${route}`);
   };
 
-  const answerReaction = ({ variables }: ReactionBody): Response => {
+  const answerOperation = (body: OperationBody): Response => {
+    const { operationName } = body;
+    operations.push(operationName);
+    const answer = answerOf[operationName]?.(body.variables);
+    if (!answer) throw new Error(`The fake GitHub doesn't know the operation ${operationName}`);
+    if (operationName !== world.loseAnswerTo) return answer;
+
+    world.loseAnswerTo = undefined;
+    return emptyResponse(502);
+  };
+
+  const answerComments = ({ after }: { after: string | null }) =>
+    Response.json({
+      data: {
+        repository: {
+          pullRequest: { id: PULL_REQUEST_ID, comments: pageAfter(after, world.comments) },
+        },
+      },
+    });
+
+  const answerNewComment = ({ pullRequestId, body }: { pullRequestId: string; body: string }) => {
+    if (pullRequestId !== PULL_REQUEST_ID) return notFound("addComment", pullRequestId);
+
+    const id = `IC_${world.comments.length + 1}`;
+    world.comments = [...world.comments, { id, body, viewerDidAuthor: true }];
+    return Response.json({ data: { addComment: { commentEdge: { node: { id } } } } });
+  };
+
+  const answerEditedComment = ({ commentId, body }: { commentId: string; body: string }) => {
+    const isEdited = ({ id }: Comment) => id === commentId;
+    if (!world.comments.some(isEdited)) return notFound("updateIssueComment", commentId);
+
+    world.comments = world.comments.map((comment) =>
+      isEdited(comment) ? { ...comment, body } : comment,
+    );
+    return Response.json({ data: { updateIssueComment: { clientMutationId: null } } });
+  };
+
+  const answerReaction = (variables: ReactionVariables): Response => {
     if (world.deletedComments.includes(variables.commentId)) {
-      const message = `Could not resolve to a node with the global id of '${variables.commentId}'`;
-      const errors = [{ type: "NOT_FOUND", message }];
-      return Response.json({ data: { addReaction: null }, errors });
+      return notFound("addReaction", variables.commentId);
     }
 
     reactions.push(variables);
     return Response.json({ data: { addReaction: { clientMutationId: null } } });
   };
 
-  const answerPullRequestQuery = ({ variables }: PullRequestQueryBody): Response => {
+  const answerPullRequestQuery = (variables: PullRequestVariables): Response => {
     const { policy, files, commits, head, base, headRepositoryId } = world;
     comparisons.set(`${base}...${head}`, { files, commits });
 
@@ -281,6 +327,14 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     });
   };
 
+  const answerOf: Record<string, (variables: never) => Response> = {
+    PullRequest: answerPullRequestQuery,
+    Comments: answerComments,
+    AddComment: answerNewComment,
+    UpdateComment: answerEditedComment,
+    AddReaction: answerReaction,
+  };
+
   const network = Layer.succeed(
     HttpClient.HttpClient,
     HttpClient.make((request, url) =>
@@ -304,6 +358,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
   return {
     world,
     requests,
+    operations,
     checks: () => [...checks.values()],
     commentsWith: (reaction: Reaction) =>
       reactions.filter((added) => added.reaction === reaction).map(({ commentId }) => commentId),
@@ -319,16 +374,20 @@ export const makeCommentPayload = (changes: object = {}) => ({
   ...changes,
 });
 
-interface ReactionBody {
-  readonly variables: { readonly commentId: string; readonly reaction: Reaction };
+interface OperationBody {
+  readonly operationName: string;
+  readonly variables: never;
 }
 
-interface PullRequestQueryBody {
-  readonly variables: {
-    readonly reviewsAfter: string | null;
-    readonly checksAfter: string | null;
-    readonly rulesAfter: string | null;
-  };
+interface ReactionVariables {
+  readonly commentId: string;
+  readonly reaction: Reaction;
+}
+
+interface PullRequestVariables {
+  readonly reviewsAfter: string | null;
+  readonly checksAfter: string | null;
+  readonly rulesAfter: string | null;
 }
 
 interface CheckRunBody {
@@ -374,6 +433,18 @@ const pageAfter = <A>(cursor: string | null, items: ReadonlyArray<A>) => {
     },
   };
 };
+
+const notFound = (operation: string, id: string) =>
+  Response.json({
+    data: { [operation]: null },
+    errors: [
+      {
+        type: "NOT_FOUND",
+        path: [operation],
+        message: `Could not resolve to a node with the global id of '${id}'.`,
+      },
+    ],
+  });
 
 const emptyResponse = (code: number) => new Response(null, { status: code });
 

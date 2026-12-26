@@ -24,34 +24,7 @@ export type Team = `${string}/${string}`;
 export const makeRestApi = (http: HttpClient.HttpClient, repository: string, checkName: string) => {
   const repo = `/repos/${repository}`;
 
-  const getJson = <S extends Schema.ConstraintDecoder<unknown>>(
-    path: string,
-    schema: S,
-    urlParams?: Record<string, number>,
-  ) =>
-    http
-      .get(path, { acceptJson: true, urlParams })
-      .pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
-      );
-
-  const getPages = <S extends Schema.ConstraintDecoder<unknown>>(
-    path: string,
-    schema: S,
-    itemsIn: (page: S["Type"]) => ReadonlyArray<unknown>,
-  ) =>
-    Stream.paginate(1, (page) =>
-      getJson(path, schema, { per_page: PAGE_SIZE, page }).pipe(
-        Effect.map((content) => {
-          const isLast = itemsIn(content).length < PAGE_SIZE;
-          return [[content], isLast ? Option.none() : Option.some(page + 1)] as const;
-        }),
-      ),
-    ).pipe(Stream.runCollect);
-
-  const getList = <S extends Schema.ConstraintDecoder<unknown>>(path: string, item: S) =>
-    getPages(path, Schema.Array(item), identity).pipe(Effect.map(Array.flatten));
+  /* Public */
 
   const getFile = Effect.fn("GitHub.getFile")(
     (path: string, commit: string) =>
@@ -114,6 +87,50 @@ export const makeRestApi = (http: HttpClient.HttpClient, repository: string, che
     return Option.some(Array.map(files, ({ path }) => path));
   }, Effect.catch(failWithGitHubError));
 
+  const publishCheck = Effect.fn("GitHub.publishCheck")(function* (
+    commit: string,
+    check: Check,
+    previous: PublishedCheck | undefined,
+  ) {
+    if (!previous || reopensCheck(previous.check, check)) {
+      return { id: yield* createCheck(commit, check), check };
+    }
+
+    yield* updateCheck(previous.id, check);
+    return { id: previous.id, check };
+  });
+
+  /* Private */
+
+  const getJson = <S extends Schema.ConstraintDecoder<unknown>>(
+    path: string,
+    schema: S,
+    urlParams?: Record<string, number>,
+  ) =>
+    http
+      .get(path, { acceptJson: true, urlParams })
+      .pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap(HttpClientResponse.schemaBodyJson(schema)),
+      );
+
+  const getPages = <S extends Schema.ConstraintDecoder<unknown>>(
+    path: string,
+    schema: S,
+    itemsIn: (page: S["Type"]) => ReadonlyArray<unknown>,
+  ) =>
+    Stream.paginate(1, (page) =>
+      getJson(path, schema, { per_page: PAGE_SIZE, page }).pipe(
+        Effect.map((content) => {
+          const isLast = itemsIn(content).length < PAGE_SIZE;
+          return [[content], isLast ? Option.none() : Option.some(page + 1)] as const;
+        }),
+      ),
+    ).pipe(Stream.runCollect);
+
+  const getList = <S extends Schema.ConstraintDecoder<unknown>>(path: string, item: S) =>
+    getPages(path, Schema.Array(item), identity).pipe(Effect.map(Array.flatten));
+
   const sendCheckRun = flow(
     http.execute,
     Effect.flatMap(HttpClientResponse.filterStatusOk),
@@ -139,19 +156,6 @@ export const makeRestApi = (http: HttpClient.HttpClient, repository: string, che
       HttpClientRequest.bodyJsonUnsafe(toCheckRun(check)),
       sendCheckRun,
     );
-  });
-
-  const publishCheck = Effect.fn("GitHub.publishCheck")(function* (
-    commit: string,
-    check: Check,
-    previous: PublishedCheck | undefined,
-  ) {
-    if (!previous || reopensCheck(previous.check, check)) {
-      return { id: yield* createCheck(commit, check), check };
-    }
-
-    yield* updateCheck(previous.id, check);
-    return { id: previous.id, check };
   });
 
   return {

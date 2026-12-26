@@ -157,9 +157,9 @@ export const makePullRequest = Effect.gen(function* () {
       );
       if (Option.isNone(evaluation)) return Option.none();
 
-      const { head, outcome } = evaluation.value;
+      const { head, description, outcome } = evaluation.value;
       const commit = queuedCommit ?? head;
-      const check = queuedCommit ? refuseIfPending(evaluation.value.check) : evaluation.value.check;
+      const check = queuedCommit ? refuseIfPending(description) : description;
       if (Option.isSome(outcome)) {
         yield* store.recordDecision(outcome.value.facts, outcome.value.decision);
       }

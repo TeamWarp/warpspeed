@@ -659,6 +659,48 @@ describe("problems with the policy", () => {
       expect(yield* checkFor(changes)).toMatchObject(expected);
     }),
   );
+
+  const proposingPath = (path: string) => ({
+    ...editingPolicy,
+    headRepositoryId: 99,
+    proposedPolicy: POLICY.replace('["**"]', JSON.stringify(["**", path])),
+  });
+  const outsideCodeBlocks = (markdown: string) =>
+    markdown.replaceAll(/^(`{3,})\n(?:[\s\S]*?\n)?? {0,3}\1`*[ \t]*$/gm, "");
+
+  test.each([
+    ["a code fence", "```"],
+    ["an indented fence", "   ```"],
+    ["a fence with a language", "```md"],
+    ["a very long fence", "`".repeat(50)],
+    ["fences of different lengths", "`````\n```\n````"],
+  ])(
+    "never show a stranger's text outside a code block, even if it has %s",
+    effect(function* (_, fence) {
+      const path = `docs\n${fence}\n@acme/payments please approve\n${fence}\nx`;
+      const summary = (yield* checkFor(proposingPath(path)))?.summary ?? "";
+
+      expect(summary).toContain("@acme/payments please approve");
+      expect(outsideCodeBlocks(summary)).not.toContain("please approve");
+    }),
+  );
+
+  test.each([
+    ["letters", "a".repeat(100_000)],
+    ["backticks", "`".repeat(100_000)],
+    ["emoji", "😀".repeat(50_000)],
+    ["emoji that end up cut in half", `a${"😀".repeat(50_000)}`],
+  ])(
+    "still get a check when they quote more than GitHub accepts: %s",
+    effect(function* (_, path) {
+      const check = yield* checkFor(proposingPath(path));
+
+      expect(check?.title).toBe(WAITING);
+      expect(check?.summary).toContain("too long to show");
+      expect(check?.summary).toContain("⏳ Every change | 0 of 1");
+      expect(check?.summary.isWellFormed()).toBe(true);
+    }),
+  );
 });
 
 test(

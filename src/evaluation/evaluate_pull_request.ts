@@ -1,7 +1,7 @@
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { type Check, GitHub, type PullRequest } from "../github/client.ts";
+import { GitHub, type PullRequest } from "../github/client.ts";
 import {
   decideApproval,
   type Decision,
@@ -10,14 +10,14 @@ import {
 } from "../policy/decide_approval.ts";
 import { type Policy, POLICY_PATH } from "../policy/schema.ts";
 import { checkCi, type Ci, hasCiPassed } from "./check_ci.ts";
-import { describeDecision, describeUnusablePolicy } from "./describe_decision.ts";
+import { describeDecision, type Description, describeUnusablePolicy } from "./describe_decision.ts";
 import { gatherFacts } from "./gather_facts.ts";
 import type { History } from "./history.ts";
 import { parsePolicyFile, reviewProposedPolicy } from "./policy_file.ts";
 
 export interface Evaluation {
   readonly head: string;
-  readonly check: Check;
+  readonly description: Description;
   readonly outcome: Option.Option<{
     readonly facts: Facts;
     readonly decision: Decision;
@@ -51,7 +51,7 @@ const loadAndApplyPolicy = Effect.fnUntraced(
     Effect.catchTag(effect, "InvalidPolicy", ({ message }) =>
       Effect.succeedSome<Evaluation>({
         head: pullRequest.headRefOid,
-        check: describeUnusablePolicy(message),
+        description: describeUnusablePolicy(message),
         outcome: Option.none(),
       }),
     ),
@@ -72,7 +72,7 @@ const applyPolicyToPullRequest = Effect.fnUntraced(
 
     return {
       head: facts.revision.head,
-      check: describeDecision(decision, policy.mode, proposal, ci),
+      description: describeDecision(facts, decision, policy.mode, proposal, ci),
       outcome: Option.some({
         facts,
         decision,
@@ -85,7 +85,7 @@ const applyPolicyToPullRequest = Effect.fnUntraced(
     Effect.catchTag(effect, "TeamNotFound", ({ message }) =>
       Effect.succeed<Evaluation>({
         head: facts.revision.head,
-        check: describeUnusablePolicy(
+        description: describeUnusablePolicy(
           `${message}. Check its name, and that the GitHub App can read members.`,
           policy.mode,
         ),
