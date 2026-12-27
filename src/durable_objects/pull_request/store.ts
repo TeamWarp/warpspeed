@@ -8,7 +8,7 @@ import { type GivenApproval, type HistoryEvent, isHistoryEvent } from "../../eva
 import type { PublishedCheck } from "../../github/client.ts";
 import type { AppTag, WebhookEvent } from "../../github/events.ts";
 import type { Decision, Facts, Review } from "../../policy/decide_approval.ts";
-import type { ReviewOutcome, ReviewRequest } from "../../workflows/review/index.ts";
+import type { ReviewOutcome, ReviewRequest } from "../../workflow/index.ts";
 
 export const makeStore = Effect.gen(function* () {
   const { storage } = yield* Cloudflare.DurableObjectState;

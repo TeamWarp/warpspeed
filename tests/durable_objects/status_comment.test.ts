@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import { containsAppTag } from "../../src/github/tag.ts";
-import type { ReviewOutcome } from "../../src/workflows/review/index.ts";
-import { ReviewerError } from "../../src/workflows/review/reviewer.ts";
+import type { ReviewOutcome } from "../../src/workflow/index.ts";
+import { ReviewerError } from "../../src/workflow/reviewer.ts";
 import { effect, effectAt, logsDuring } from "../support/effect.ts";
 import {
   APP_SLUG,

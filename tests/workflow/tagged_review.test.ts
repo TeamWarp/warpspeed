@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import { ReviewerError, type Verdict } from "../../src/workflows/review/reviewer.ts";
+import { ReviewerError, type Verdict } from "../../src/workflow/reviewer.ts";
 import { effect } from "../support/effect.ts";
 import { makeCommentPayload, type World } from "../support/fake_github.ts";
 import { makeWorld } from "../support/world.ts";

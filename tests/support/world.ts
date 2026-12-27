@@ -8,13 +8,13 @@ import { decodeEvent } from "../../src/github/events.ts";
 import { makePullRequest } from "../../src/durable_objects/pull_request/service.ts";
 import { makeRepository } from "../../src/durable_objects/repository/service.ts";
 import { makeRouteEvent } from "../../src/api/route_event.ts";
-import { type ReviewRequest, ReviewWorkflow } from "../../src/workflows/review/index.ts";
+import { type ReviewRequest, ReviewWorkflow } from "../../src/workflow/index.ts";
 import {
   Reviewer,
   type ReviewerError,
   type Verdict,
-} from "../../src/workflows/review/reviewer.ts";
-import { makeReviewWorkflow } from "../../src/workflows/review/steps.ts";
+} from "../../src/workflow/reviewer.ts";
+import { makeReviewWorkflow } from "../../src/workflow/steps.ts";
 import { inMemoryNamespace, makeInMemoryWorkflowEngine, provideRuntime } from "./in_memory.ts";
 import { INSTALLATION_ID, makeFakeGitHub, REPOSITORY, type World } from "./fake_github.ts";
 

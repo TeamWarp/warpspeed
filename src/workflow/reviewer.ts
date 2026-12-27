@@ -11,7 +11,7 @@ export class Reviewer extends Context.Service<
   {
     review(request: ReviewRequest): Effect.Effect<Verdict, ReviewerError>;
   }
->()("warpspeed/workflows/review/Reviewer") {
+>()("warpspeed/workflow/Reviewer") {
   static readonly layerMock = Layer.succeed(
     Reviewer,
     Reviewer.of({ review: () => Effect.delay(Effect.succeed("rejected"), "5 seconds") }),

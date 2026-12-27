@@ -8,7 +8,7 @@ import {
   type ReviewOutcome,
   type ReviewRequest,
   ReviewWorkflow,
-} from "../../workflows/review/index.ts";
+} from "../../workflow/index.ts";
 import type { JobScheduling, Target } from "./jobs.ts";
 import { Store } from "./store.ts";
 

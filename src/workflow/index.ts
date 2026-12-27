@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 import { Workflow } from "effect/workflow";
-import { Review, Revision } from "../../policy/decide_approval.ts";
+import { Review, Revision } from "../policy/decide_approval.ts";
 
 export const ReviewOutcome = Review.fields.outcome;
 

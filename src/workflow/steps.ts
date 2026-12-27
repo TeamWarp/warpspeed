@@ -6,7 +6,7 @@ import { Activity } from "effect/workflow";
 import {
   PullRequest,
   pullRequestObjectName,
-} from "../../durable_objects/pull_request/service.ts";
+} from "../durable_objects/pull_request/service.ts";
 import { ReviewOutcome, type ReviewRequest, ReviewWorkflow } from "./index.ts";
 import { Reviewer } from "./reviewer.ts";
 

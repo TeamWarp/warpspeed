@@ -17,7 +17,7 @@ import { Teams } from "../../policy/teams.ts";
 import type {
   ReviewOutcome,
   ReviewRequest,
-} from "../../workflows/review/index.ts";
+} from "../../workflow/index.ts";
 import { checkAppTags } from "./app_tags.ts";
 import { publishCheckIfChanged, toCommitCheck } from "./check.ts";
 import { makeGitHubJob, type ScheduleGitHubJob, type Target } from "./jobs.ts";
