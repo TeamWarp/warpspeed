@@ -56,6 +56,10 @@ export const makeStore = Effect.gen(function* () {
   const recordCheck = (commit: string, published: PublishedCheck) =>
     storage.put(`check:${commit}`, published);
 
+  const findStatusComment = storage.get<StatusComment>("status-comment");
+
+  const recordStatusComment = (comment: StatusComment) => storage.put("status-comment", comment);
+
   const findReview = storage.get<SavedReview>("review");
 
   const recordReview = (review: SavedReview) => storage.put("review", review);
@@ -97,6 +101,8 @@ export const makeStore = Effect.gen(function* () {
     recordDecision,
     findCheck,
     recordCheck,
+    findStatusComment,
+    recordStatusComment,
     findReview,
     recordReview,
     archiveReview,
@@ -115,6 +121,11 @@ const toFinishedReview = ({ request, outcome }: SavedReview): Option.Option<Revi
   outcome === null ? Option.none() : Option.some({ revision: request.revision, outcome });
 
 /* Types */
+
+interface StatusComment {
+  readonly body: string;
+  readonly commentId: string | undefined;
+}
 
 interface SavedReview {
   readonly request: ReviewRequest;

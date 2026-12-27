@@ -454,32 +454,37 @@ describe("the outcome of a review", () => {
   test(
     "is ignored when a newer commit is already being reviewed",
     effect(function* () {
-      const { refuseToStopReviews, reviewedCommits, titleOn, pushCommit, answerReview } =
+      const { pullRequests, refuseToStopReviews, reviewedCommits, titleOn, ...actions } =
         yield* makeReviewWorld();
       refuseToStopReviews();
-      yield* pushCommit("h1");
-      yield* pushCommit("h2");
-      yield* answerReview("h1", passes);
+      yield* actions.pushCommit("h1");
+      yield* actions.pushCommit("h2");
+      yield* actions.finishReview("h1", passes);
+      expect(pullRequests.pendingJobs()).toBe(0);
       expect(titleOn("h2")).toBe(REVIEWING);
 
-      yield* answerReview("h2", rejects);
+      yield* actions.answerReview("h2", rejects);
       expect(titleOn("h2")).toBe(WAITING);
       expect(reviewedCommits()).toEqual(["h1", "h2"]);
     }),
   );
 
   test(
-    "is only accepted once",
-    effect(function* () {
-      const { pullRequests, startedReviews, titleOn, pushCommit, answerReview } =
+    "schedules an immediate evaluation only the first time it arrives",
+    effectAt(NOON, function* () {
+      const { pullRequests, startedReviews, titleOn, pushCommit, finishReview } =
         yield* makeReviewWorld();
       yield* pushCommit("h1");
-      yield* answerReview("h1", rejects);
-      for (const request of startedReviews()) {
-        yield* provideRuntime(pullRequests.objectNamed("42/1").receiveReview(request, "passed"));
-      }
+      yield* finishReview("h1", rejects);
+      expect(pullRequests.jobTimes()).toEqual([NOON.getTime()]);
       yield* pullRequests.runJobs;
 
+      for (const request of startedReviews()) {
+        yield* provideRuntime(pullRequests.objectNamed("42/1").receiveReviewEvent(request, "passed"));
+      }
+      expect(pullRequests.pendingJobs()).toBe(0);
+
+      yield* pushCommit("h1");
       expect(titleOn("h1")).toBe(WAITING);
     }),
   );

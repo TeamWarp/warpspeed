@@ -39,7 +39,7 @@ export const makeReviewWorkflow = Effect.gen(function* () {
       name: "report",
       execute: pullRequestObjects
         .getByName(pullRequestObjectName(repositoryId, pullRequestNumber))
-        .receiveReview(request, outcome)
+        .receiveReviewEvent(request, outcome)
         // A call to another object can fail, even though its type says it can't.
         .pipe(Effect.withErrorReporting, Effect.orDie),
     });

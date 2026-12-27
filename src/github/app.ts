@@ -115,7 +115,9 @@ export class GitHubApp extends Context.Service<
   ).pipe(Layer.provide(Signature.layerWebCrypto));
 }
 
-export class AppSlug extends Context.Service<AppSlug, string>()("warpspeed/github/AppSlug") {}
+export class AppSlug extends Context.Service<AppSlug, string>()("warpspeed/github/AppSlug") {
+  static readonly layer = Layer.effect(AppSlug, Config.NonEmptyString("GITHUB_APP_SLUG"));
+}
 
 /** Only for deploying. The Worker gets the result, so a webhook never has to wait for GitHub. */
 export const AppSlugConfig = ConfigProvider.layerAdd(

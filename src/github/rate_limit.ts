@@ -28,7 +28,9 @@ export const findRateLimitWait = Effect.fnUntraced(function* (error: Error) {
     Option.orElse(() => parseRateLimitReset(headers)),
     Option.map((retryAfter) => Headers.retryAfterDelay(retryAfter, now)),
     Option.orElse(() =>
-      /rate limit/i.test(explanation) ? Option.some(Duration.minutes(1)) : Option.none(),
+      /rate limit|submitted too quickly/i.test(explanation)
+        ? Option.some(Duration.minutes(1))
+        : Option.none(),
     ),
   );
 });

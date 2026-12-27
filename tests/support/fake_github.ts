@@ -7,7 +7,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
-import { GitHubApp } from "../../src/github/app.ts";
+import { AppSlug, GitHubApp } from "../../src/github/app.ts";
 import type { Reaction } from "../../src/github/client.ts";
 
 export const INSTALLATION_ID = 7;
@@ -62,6 +62,7 @@ export interface World {
   statuses: ReadonlyArray<{ context: string; state: string }>;
   outages: Array<number | (() => Response)>;
   loseAnswerTo: string | undefined;
+  answersInstead: Readonly<Record<string, () => Response>>;
   beforeEach: (request: string) => void;
 }
 
@@ -108,6 +109,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     statuses: [],
     outages: [],
     loseAnswerTo: undefined,
+    answersInstead: {},
     beforeEach: () => {},
     ...changes,
   };
@@ -224,6 +226,9 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
   const answerOperation = (body: OperationBody): Response => {
     const { operationName } = body;
     operations.push(operationName);
+    const answerInstead = world.answersInstead[operationName];
+    if (answerInstead) return answerInstead();
+
     const answer = answerOf[operationName]?.(body.variables);
     if (!answer) throw new Error(`The fake GitHub doesn't know the operation ${operationName}`);
     if (operationName !== world.loseAnswerTo) return answer;
@@ -353,7 +358,8 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
       ),
     ),
   );
-  const services = Layer.mergeAll(network, config, SecureRandom.layerWebCrypto);
+  const appSlug = Layer.succeed(AppSlug, world.appSlug);
+  const services = Layer.mergeAll(network, config, appSlug, SecureRandom.layerWebCrypto);
 
   return {
     world,
@@ -433,6 +439,9 @@ const pageAfter = <A>(cursor: string | null, items: ReadonlyArray<A>) => {
     },
   };
 };
+
+export const graphQlError = (type: string, message: string) =>
+  Response.json({ data: null, errors: [{ type, message }] });
 
 const notFound = (operation: string, id: string) =>
   Response.json({

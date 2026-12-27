@@ -171,5 +171,6 @@ export const inMemoryNamespace = <Shape, R1, R2>(
     jobTimes: (callback = "evaluate") => jobsOf(callback).map(([, { scheduledAt }]) => scheduledAt),
     runJobs: runJobsOf("evaluate"),
     runReviewDeadline: runJobsOf("review-deadline"),
+    runStatusComment: runJobsOf("status-comment"),
   };
 };

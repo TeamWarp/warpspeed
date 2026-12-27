@@ -3,7 +3,7 @@ import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 import * as GraphQL from "effect/graphql/GraphQL";
 import * as GraphQLClient from "effect/graphql/GraphQLClient";
-import type { GraphQLClientError } from "effect/graphql/GraphQLClientError";
+import * as GraphQLClientError from "effect/graphql/GraphQLClientError";
 import * as GraphQLGroup from "effect/graphql/GraphQLGroup";
 import * as GraphQLProtocol from "effect/graphql/GraphQLProtocol";
 import * as HttpClient from "effect/http/HttpClient";
@@ -13,7 +13,7 @@ import * as Stream from "effect/Stream";
 import * as String from "effect/String";
 import * as Struct from "effect/Struct";
 import { POLICY_PATH } from "../policy/schema.ts";
-import { failWithGitHubError, IsSafeToRepeat } from "./http.ts";
+import { failWithGitHubError, type GitHubError, IsSafeToRepeat } from "./http.ts";
 
 export const makeGraphQlApi = Effect.fnUntraced(function* (
   http: HttpClient.HttpClient,
@@ -48,29 +48,31 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
     Effect.catch(failWithGitHubError),
   );
 
-  const publishComment = Effect.fn("GitHub.publishComment")(function* (
-    pullRequestNumber: number,
-    commentName: string,
-    body: string,
-    previous: PublishedComment | undefined,
-  ) {
-    const marker = `<!-- warpspeed:${commentName} -->`;
-    const markedBody = `${marker}\n${body}`;
-    const updatedId = previous ? yield* updateComment(previous.id, markedBody) : Option.none();
-    if (Option.isSome(updatedId)) return { id: updatedId.value, body };
+  const publishComment = Effect.fn("GitHub.publishComment")(
+    function* (
+      pullRequestNumber: number,
+      commentName: string,
+      body: string,
+      previousId: string | undefined,
+    ) {
+      const marker = `<!-- warpspeed:${commentName} -->`;
+      const markedBody = `${marker}\n${body}`;
+      const updatedId = previousId ? yield* updateComment(previousId, markedBody) : Option.none();
+      if (Option.isSome(updatedId)) return updatedId.value;
 
-    const { pullRequestId, comments } = yield* listComments(pullRequestNumber);
-    const existing = Array.findFirst(
-      comments,
-      (comment) => comment.viewerDidAuthor && comment.body.startsWith(marker),
-    );
-    if (Option.isSome(existing)) {
+      const { pullRequestId, comments } = yield* listComments(pullRequestNumber);
+      const existing = Array.findFirst(
+        comments,
+        (comment) => comment.viewerDidAuthor && comment.body.startsWith(marker),
+      );
+      if (Option.isNone(existing)) return yield* createComment(pullRequestId, markedBody);
+
       yield* updateComment(existing.value.id, markedBody);
-      return { id: existing.value.id, body };
-    }
-
-    return { id: yield* createComment(pullRequestId, markedBody), body };
-  }, Effect.catch(failWithGitHubError));
+      return existing.value.id;
+    },
+    Effect.catch(failWithGitHubError),
+    Effect.catchIf(isRefusal, ({ message }) => new CommentRefused({ message })),
+  );
 
   /* Private */
 
@@ -138,9 +140,17 @@ const cursorsAfter = (page: PullRequestPage, current: Cursors): Option.Option<Cu
 const nextCursor = ({ hasNextPage, endCursor }: PageInfo) =>
   hasNextPage ? Option.fromNullishOr(endCursor) : Option.none();
 
-const isNotFound = ({ reason }: GraphQLClientError) =>
-  reason._tag === "ResponseError" &&
-  Array.some(reason.errors, ({ type }) => type === "NOT_FOUND");
+const REFUSALS = ["FORBIDDEN", "NOT_FOUND", "UNPROCESSABLE"];
+
+const isRefusal = ({ _tag, cause }: GitHubError) =>
+  _tag === "GitHubRequestError" && hasErrorOfType(cause, REFUSALS);
+
+const isNotFound = (error: unknown) => hasErrorOfType(error, ["NOT_FOUND"]);
+
+const hasErrorOfType = (error: unknown, types: ReadonlyArray<string>) =>
+  GraphQLClientError.isGraphQLClientError(error) &&
+  error.reason._tag === "ResponseError" &&
+  Array.some(error.reason.errors, ({ type }) => type != null && Array.contains(types, type));
 
 const toPullRequest = Effect.fnUntraced(function* (pages: ReadonlyArray<PullRequestPage>) {
   const { id, policyFile, pullRequest } = Array.getUnsafe(pages, 0).repository;
@@ -420,12 +430,11 @@ const UpdateComment = GraphQL.mutation("UpdateComment", {
 
 export class PullRequestMoved extends Data.TaggedError("PullRequestMoved") {}
 
-/* Types */
+export class CommentRefused extends Data.TaggedError("CommentRefused")<{
+  readonly message: string;
+}> {}
 
-export interface PublishedComment {
-  readonly id: string;
-  readonly body: string;
-}
+/* Types */
 
 type PageInfo = typeof PageInfo.Type;
 type BranchRule = typeof BranchRule.Type;

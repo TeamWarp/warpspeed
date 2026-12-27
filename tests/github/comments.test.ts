@@ -1,13 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import { GitHub, type PublishedComment } from "../../src/github/client.ts";
+import { GitHub } from "../../src/github/client.ts";
 import { effect } from "../support/effect.ts";
 import { INSTALLATION_ID, makeFakeGitHub, REPOSITORY, type World } from "../support/fake_github.ts";
 
 const makeCommentWorld = (changes: Partial<World> = {}) => {
   const { world, operations, layer } = makeFakeGitHub(changes);
-  const publish = (body: string, previous?: PublishedComment, name = "status") =>
-    GitHub.use(({ publishComment }) => publishComment(1, name, body, previous)).pipe(
+  const publish = (body: string, previousId?: string, name = "status") =>
+    GitHub.use(({ publishComment }) => publishComment(1, name, body, previousId)).pipe(
       Effect.provide(GitHub.layer({ installationId: INSTALLATION_ID, repository: REPOSITORY })),
       Effect.provide(layer),
     );
@@ -32,12 +32,11 @@ describe("a comment", () => {
     "is created once, then edited without looking for it",
     effect(function* () {
       const { publish, operations, bodies } = makeCommentWorld();
-      const created = yield* publish("Waiting");
-      const edited = yield* publish("Approved", created);
+      const createdId = yield* publish("Waiting");
+      const editedId = yield* publish("Approved", createdId);
 
       expect(bodies()).toEqual(["<!-- warpspeed:status -->\nApproved"]);
-      expect(created).toEqual({ id: "IC_1", body: "Waiting" });
-      expect(edited).toEqual({ ...created, body: "Approved" });
+      expect(editedId).toBe(createdId);
       expect(operations).toEqual(["Comments", "AddComment", "UpdateComment"]);
     }),
   );
@@ -72,10 +71,10 @@ describe("a comment", () => {
     "is created again if someone deleted it, and that isn't doubled either",
     effect(function* () {
       const { world, publish, bodies } = makeCommentWorld();
-      const deleted = yield* publish("Waiting");
+      const deletedId = yield* publish("Waiting");
       Object.assign(world, { comments: [], loseAnswerTo: "AddComment" });
-      yield* Effect.flip(publish("Approved", deleted));
-      yield* publish("Approved", deleted);
+      yield* Effect.flip(publish("Approved", deletedId));
+      yield* publish("Approved", deletedId);
 
       expect(bodies()).toEqual(["<!-- warpspeed:status -->\nApproved"]);
     }),
@@ -134,7 +133,7 @@ test(
         errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }],
       });
     const { publish, operations } = makeCommentWorld({ outages: [0, refusal] });
-    const error = yield* Effect.flip(publish("Approved", { id: "IC_1", body: "Waiting" }));
+    const error = yield* Effect.flip(publish("Approved", "IC_1"));
 
     expect(error.message).toContain("Resource not accessible by integration");
     expect(operations).toEqual([]);

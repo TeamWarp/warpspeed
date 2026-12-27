@@ -24,7 +24,7 @@ export const makeRouteEvent = Effect.gen(function* () {
       (pullRequestNumber) =>
         pullRequestObjects
           .getByName(pullRequestObjectName(repositoryId, pullRequestNumber))
-          .receiveEvent(pullRequestNumber, event),
+          .receiveGitHubWebhookEvent(pullRequestNumber, event),
       { concurrency: "unbounded", discard: true },
     );
 
