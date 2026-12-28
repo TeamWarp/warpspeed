@@ -17,6 +17,7 @@ import { PullRequestLive } from "../durable_objects/pull_request/index.ts";
 import { RepositoryLive } from "../durable_objects/repository/index.ts";
 import { ReviewRunnerLive } from "../durable_objects/review_runner/index.ts";
 import { TelemetryLive } from "../telemetry.ts";
+import { Reviewer } from "../workflow/reviewer.ts";
 import { ReviewWorkflowLive } from "../workflow/steps.ts";
 import { makeEgress } from "./egress.ts";
 import { makeRouteEvent } from "./route_event.ts";
@@ -61,11 +62,12 @@ export default class Api extends Cloudflare.Worker<Api>()(
           Layer.mergeAll(
             PullRequestLive,
             RepositoryLive,
-            ReviewRunnerLive,
             Layer.orDie(GitHubApp.layer),
             TelemetryLive,
           ),
         ),
+        Layer.provideMerge(Reviewer.layer),
+        Layer.provideMerge(ReviewRunnerLive),
         Layer.provideMerge(Cloudflare.Workflows.NativeEngine),
       ),
     ),

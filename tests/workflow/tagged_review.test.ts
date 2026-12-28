@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import { ReviewerError, type Verdict } from "../../src/workflow/reviewer.ts";
 import { effect } from "../support/effect.ts";
 import { makeCommentPayload, type World } from "../support/fake_github.ts";
-import { makeWorld } from "../support/world.ts";
+import { reportThat } from "../support/reports.ts";
+import { makeWorld, type ReviewerAnswer as Answer } from "../support/world.ts";
 
 const policyWith = (reviewPolicy: string) => `
 version: 1
@@ -13,8 +13,6 @@ rules:
   - { name: Every change, paths: ["**"], auto_approve: { max_lines: 250 } }
   - { name: Payments, paths: ["payments/**"], approvers: [acme/payments] }
 `;
-
-type Answer = Effect.Effect<Verdict, ReviewerError>;
 
 const makeTagWorld = Effect.fnUntraced(function* (changes: Partial<World> = {}) {
   const reviewWorld = yield* makeWorld({
@@ -72,9 +70,9 @@ const REVIEWING = "Reviewing";
 const APPROVED = "Approved";
 const WAITING = "Waiting for approval from anyone who isn't an author";
 
-const passes: Answer = Effect.succeed("passed");
-const rejects: Answer = Effect.succeed("rejected");
-const crashes: Answer = Effect.fail(new ReviewerError({ message: "The container crashed" }));
+const passes: Answer = Effect.succeed(reportThat("passed"));
+const rejects: Answer = Effect.succeed(reportThat("rejected"));
+const crashes: Answer = Effect.die(new Error("The container crashed"));
 
 const approvedByBen = { reviews: [{ id: 1, login: "ben" }] };
 
@@ -305,7 +303,7 @@ describe("a tagged review", () => {
     effect(function* () {
       const { pullRequests, reviewedCommits, tagApp, updatePullRequest } = yield* makeTagWorld();
       yield* tagApp("IC_1");
-      pullRequests.saveIn("42/1", "review", undefined);
+      pullRequests.saveIn("42/1", "latest-review", undefined);
       yield* updatePullRequest({ head: "h2" });
 
       expect(reviewedCommits()).toEqual(["h1", "h2"]);

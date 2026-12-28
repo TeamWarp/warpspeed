@@ -20,7 +20,7 @@ import { GitHubApp } from "../github/app.ts";
 /** Decides what the container can reach. */
 export const makeEgress = Effect.gen(function* () {
   const app = yield* GitHubApp;
-  const modelKey = yield* Config.option(Config.Redacted("ANTHROPIC_API_KEY"));
+  const modelKey = yield* Config.schema(Schema.Redacted(Schema.NonEmptyString), "ANTHROPIC_API_KEY");
 
   /* Public */
 
@@ -68,12 +68,11 @@ export const makeEgress = Effect.gen(function* () {
   });
 
   const askModel = Effect.fnUntraced(function* (request: HttpServerRequest) {
-    const canSend = toRoute(request) === REVIEW_MODEL.route;
-    if (!canSend || Option.isNone(modelKey)) return REFUSED;
+    if (toRoute(request) !== REVIEW_MODEL.route) return REFUSED;
 
     return yield* forwardRequest(REVIEW_MODEL.origin, request, {
       headers: ["accept", "anthropic-beta", "anthropic-version", "content-type", "user-agent"],
-      credentials: { "x-api-key": Redacted.value(modelKey.value) },
+      credentials: { "x-api-key": Redacted.value(modelKey) },
     });
   });
 

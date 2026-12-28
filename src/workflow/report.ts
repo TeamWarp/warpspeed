@@ -1,7 +1,7 @@
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { Verdict } from "./reviewer.ts";
+import type { ReviewOutcome } from "./index.ts";
 
 /* Public */
 
@@ -15,12 +15,16 @@ export const decodeReviewReport = Effect.fn("decodeReviewReport")(
   Effect.mapError(({ message }) => new InvalidReviewReport({ message })),
 );
 
+export const toReviewOutcome = (report: ReviewReport | null): ReviewOutcome =>
+  report ? toReviewVerdict(report) : "errored";
+
 export const toReviewVerdict = ({ verdict, findings }: ReviewReport): Verdict =>
   verdict === "no_concerns" && !Array.some(findings, needsFixing) ? "passed" : "rejected";
 
-/* Helpers */
+export const needsFixing = ({ severity }: Finding) =>
+  severity === "blocker" || severity === "should-fix";
 
-const needsFixing = ({ severity }: Finding) => severity === "blocker" || severity === "should-fix";
+/* Helpers */
 
 const countJsonBytes = (value: unknown) =>
   new TextEncoder().encode(JSON.stringify(value)).byteLength;
@@ -73,6 +77,7 @@ export const ReviewUsage = Schema.Struct({
   changedFilesRead: Schema.Int,
 });
 
+export type Verdict = Exclude<ReviewOutcome, "errored">;
 export type Finding = typeof Finding.Type;
 export type ReviewReport = typeof ReviewReport.Type;
 export type ReviewUsage = typeof ReviewUsage.Type;

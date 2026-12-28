@@ -58,7 +58,12 @@ const loadAndApplyPolicy = Effect.fnUntraced(
 );
 
 const applyPolicyToPullRequest = Effect.fnUntraced(
-  function* (policy: Policy, pullRequest: PullRequest, facts: Facts, { hasOpenAppTag }: History) {
+  function* (
+    policy: Policy,
+    pullRequest: PullRequest,
+    facts: Facts,
+    { hasOpenAppTag, reportedReviews }: History,
+  ) {
     const decision = yield* decideApproval(policy, facts);
     const proposal = changesPolicy(facts)
       ? yield* reviewProposedPolicy(pullRequest)
@@ -72,7 +77,7 @@ const applyPolicyToPullRequest = Effect.fnUntraced(
 
     return {
       head: facts.revision.head,
-      description: describeDecision(facts, decision, policy.mode, proposal, ci),
+      description: describeDecision(facts, decision, policy.mode, proposal, ci, reportedReviews),
       outcome: Option.some({
         facts,
         decision,

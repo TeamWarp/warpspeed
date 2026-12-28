@@ -14,11 +14,9 @@ import { AppSlug, GitHubApp } from "../../github/app.ts";
 import { GitHub } from "../../github/client.ts";
 import { findAppTag, type WebhookEvent } from "../../github/events.ts";
 import { Teams } from "../../policy/teams.ts";
-import {
-  type ReviewOutcome,
-  type ReviewRequest,
-  toReviewAttributes,
-} from "../../workflow/index.ts";
+import { type ReviewRequest, toReviewAttributes } from "../../workflow/index.ts";
+import { type ReviewReport, toReviewOutcome } from "../../workflow/report.ts";
+import type { Reviewer } from "../../workflow/reviewer.ts";
 import { checkAppTags } from "./app_tags.ts";
 import { publishCheckIfChanged, toCommitCheck } from "./check.ts";
 import { makeGitHubJob, type ScheduleGitHubJob, type Target } from "./jobs.ts";
@@ -44,6 +42,7 @@ export const makePullRequest = Effect.gen(function* () {
     | GitHubApp
     | HttpClient.HttpClient
     | SecureRandom.SecureRandom
+    | Reviewer
     | WorkflowEngine.WorkflowEngine
   >();
 
@@ -78,16 +77,16 @@ export const makePullRequest = Effect.gen(function* () {
     }, Effect.orDie);
 
     const receiveReviewEvent = Effect.fn("PullRequest.receiveReviewEvent")(
-      function* (request: ReviewRequest, outcome: ReviewOutcome) {
+      function* (request: ReviewRequest, report: ReviewReport | null) {
         const isAccepted = yield* finishReviewUnlessStale(
           request,
-          outcome,
+          report,
           scheduleUpdateAfterReview(request),
         );
 
         const attributes = {
           ...toReviewAttributes(request),
-          "warpspeed.review_outcome": outcome,
+          "warpspeed.review_outcome": toReviewOutcome(report),
         };
         yield* Effect.annotateCurrentSpan(attributes);
         yield* Effect.log(

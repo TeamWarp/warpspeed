@@ -6,7 +6,7 @@ To install dependencies:
 bun install
 ```
 
-Create `.env` from the example and set `GITHUB_WEBHOOK_SECRET`:
+Create `.env` from the example and set `GITHUB_WEBHOOK_SECRET` and `ANTHROPIC_API_KEY`. 
 
 ```bash
 cp .env.example .env

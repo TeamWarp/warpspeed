@@ -1,6 +1,9 @@
 import * as Array from "effect/Array";
+import * as Equal from "effect/Equal";
+import { pipe } from "effect/Function";
 import * as Match from "effect/Match";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as String from "effect/String";
 import * as Struct from "effect/Struct";
 import {
@@ -12,6 +15,9 @@ import {
 } from "../policy/decide_approval.ts";
 import { type Policy, POLICY_PATH } from "../policy/schema.ts";
 import { type Ci, hasCiPassed } from "./check_ci.ts";
+import { describeReport } from "./describe_report.ts";
+import type { ReportedReview } from "./history.ts";
+import { codeBlock } from "./markdown.ts";
 import type { Proposal } from "./policy_file.ts";
 
 export interface Description {
@@ -22,14 +28,13 @@ export interface Description {
 
 type TitleAndState = Pick<Description, "title" | "state">;
 
-const LONGEST_QUOTE = 10_000;
-
 export const describeDecision = (
   facts: Facts,
   decision: Decision,
   mode: Policy["mode"],
   proposal: Option.Option<Proposal>,
   ci: Option.Option<Ci>,
+  reportedReviews: ReadonlyArray<ReportedReview>,
 ): Description => {
   const { title, state } = chooseTitleAndState(decision, proposal, ci);
 
@@ -40,7 +45,7 @@ export const describeDecision = (
       mode === "observe" ? Option.some("Observe mode: this shows what the policy would decide, and never blocks a merge.") : Option.none(),
       Option.map(proposal, ({ message }) => codeBlock(message)),
       Option.flatMap(ci, describeCi),
-      describeReview(facts, decision, Option.exists(ci, hasCiPassed)),
+      describeReview(facts, decision, Option.exists(ci, hasCiPassed), reportedReviews),
       Option.some(requirementsTable(decision)),
     ]).join("\n\n"),
   };
@@ -57,46 +62,63 @@ export const describeUnusablePolicy = (
 
 /* Helpers */
 
-const codeBlock = (text: string) => {
-  const quote = shorten(text);
-  const fence = "`".repeat(Math.max(3, longestBacktickRun(quote) + 1));
-
-  return `${fence}\n${quote}\n${fence}`;
-};
-
-const shorten = (text: string) => {
-  if (text.length <= LONGEST_QUOTE) return text;
-
-  const start = String.toWellFormed(String.takeLeft(text, LONGEST_QUOTE));
-  return `${start}\n… the rest is too long to show`;
-};
-
-const longestBacktickRun = (text: string) =>
-  Array.reduce(Array.fromIterable(String.matchAll(text, /`+/g)), 0, (longest, [run]) =>
-    Math.max(longest, run.length),
-  );
-
-const describeReview = (facts: Facts, { status }: Decision, isReviewing: boolean) => {
+const describeReview = (
+  facts: Facts,
+  { status }: Decision,
+  isReviewing: boolean,
+  reportedReviews: ReadonlyArray<ReportedReview>,
+) => {
   const outcomes = Array.map(reviewsOfRevision(facts), Struct.get("outcome"));
   const commit = `\`${String.takeLeft(facts.revision.head, 7)}\``;
   if (Array.isReadonlyArrayEmpty(outcomes)) {
     return isReviewing ? Option.some(`A review of ${commit} is running.`) : Option.none();
   }
 
-  const result = `The review of ${commit} ${describeOutcomes(outcomes, status, isReviewing)}`;
-  return Option.some(isReviewing ? `${result} It's being reviewed again.` : result);
+  const outcome = chooseDecidingOutcome(outcomes);
+  const result = `The review of ${commit} ${describeOutcome(outcome, status, isReviewing)}`;
+  const reasons = Option.flatMap(
+    findLatestReport(reportedReviews, facts.revision, outcome),
+    ({ report }) => describeReport(report),
+  );
+
+  return Option.some(
+    [
+      isReviewing ? `${result} It's being reviewed again.` : result,
+      ...Option.toArray(reasons),
+    ].join("\n\n"),
+  );
 };
 
-const describeOutcomes = (
-  outcomes: ReadonlyArray<Review["outcome"]>,
+const chooseDecidingOutcome = (outcomes: ReadonlyArray<Review["outcome"]>): Review["outcome"] => {
+  if (Array.contains(outcomes, "rejected")) return "rejected";
+
+  return Array.contains(outcomes, "passed") ? "passed" : "errored";
+};
+
+const findLatestReport = (
+  reportedReviews: ReadonlyArray<ReportedReview>,
+  revision: Facts["revision"],
+  outcome: Review["outcome"],
+) =>
+  pipe(
+    reportedReviews,
+    Array.filter(
+      (review) => review.outcome === outcome && Equal.equals(review.revision, revision),
+    ),
+    Array.sortWith(({ finishedAt }) => finishedAt, Order.Number),
+    Array.last,
+  );
+
+const describeOutcome = (
+  outcome: Review["outcome"],
   status: Decision["status"],
   isReviewing: boolean,
 ) => {
-  if (Array.contains(outcomes, "rejected")) {
+  if (outcome === "rejected") {
     const stands = status === "waiting" ? " That stands until there's a new commit." : "";
     return `asked for a person to look at it.${stands}`;
   }
-  if (Array.contains(outcomes, "passed")) {
+  if (outcome === "passed") {
     return Match.value(status).pipe(
       Match.when("approved_by_bot", () => "passed, so nobody else has to approve."),
       Match.when("waiting", () => "passed, but this change still needs a person."),

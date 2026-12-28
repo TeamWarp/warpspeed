@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import { containsAppTag } from "../../src/github/tag.ts";
 import type { ReviewOutcome } from "../../src/workflow/index.ts";
-import { ReviewerError } from "../../src/workflow/reviewer.ts";
+import { decodeReviewReport, type Finding } from "../../src/workflow/report.ts";
 import { effect, effectAt, logsDuring } from "../support/effect.ts";
 import {
   APP_SLUG,
@@ -10,6 +10,7 @@ import {
   makeCommentPayload,
   type World,
 } from "../support/fake_github.ts";
+import { findingWith, reportThat } from "../support/reports.ts";
 import { makeWorld } from "../support/world.ts";
 
 const policyWith = ({ mode = "enforce", run = "manual" } = {}) => `
@@ -42,33 +43,35 @@ const makeCommentWorld = Effect.fnUntraced(function* (changes: Partial<World> = 
       },
     });
   });
-  const receiveTag = sendWebhook("issue_comment", {
-    action: "created",
-    issue: { number: 1, pull_request: {} },
-    comment: makeCommentPayload(),
-  });
-  const answerReview = (outcome: ReviewOutcome) =>
+  const receiveTagIn = (commentId: string) =>
+    sendWebhook("issue_comment", {
+      action: "created",
+      issue: { number: 1, pull_request: {} },
+      comment: makeCommentPayload({ node_id: commentId }),
+    });
+  const answerReview = (outcome: ReviewOutcome, findings?: ReadonlyArray<Finding>) =>
     finishReview(
       "h1",
       outcome === "errored"
-        ? Effect.fail(new ReviewerError({ message: "The container crashed" }))
-        : Effect.succeed(outcome),
+        ? Effect.die(new Error("The container crashed"))
+        : Effect.succeed(reportThat(outcome, findings)),
     );
   const settle = Effect.andThen(runJobs, runStatusComment);
+  let tags = 0;
 
   return {
     ...pullRequestWorld,
     world,
     settle,
     receiveUpdate,
-    receiveTag,
+    receiveTag: receiveTagIn("IC_1"),
     updatePullRequest: (updates?: Partial<World>) =>
       Effect.andThen(receiveUpdate(updates), settle),
-    reviewWith: (outcome: ReviewOutcome) =>
+    reviewWith: (outcome: ReviewOutcome, findings?: ReadonlyArray<Finding>) =>
       Effect.gen(function* () {
-        yield* receiveTag;
+        yield* receiveTagIn(`IC_${++tags}`);
         yield* runJobs;
-        yield* answerReview(outcome);
+        yield* answerReview(outcome, findings);
         yield* settle;
       }),
     comments: () =>
@@ -190,6 +193,60 @@ describe("the status comment", () => {
 
       yield* updatePullRequest(approvedByBen);
       expect(comments()).toEqual([expect.stringContaining("Approved")]);
+    }),
+  );
+});
+
+describe("what a review found", () => {
+  const capped = findingWith({ severity: "blocker", effect: "The customer is paid twice" });
+  const renamed = findingWith({ severity: "nit", effect: "The name is misleading" });
+
+  test(
+    "is in the check and the comment, until there's a new commit",
+    effect(function* () {
+      const { github, comments, reviewWith, updatePullRequest } = yield* makeCommentWorld();
+      yield* reviewWith("rejected", [capped]);
+      expect(github.checks()[0]?.summary).toContain("The customer is paid twice");
+      expect(comments()).toEqual([expect.stringContaining("The customer is paid twice")]);
+
+      yield* updatePullRequest({ head: "h2" });
+      expect(comments()).toEqual([expect.not.stringContaining("The customer is paid twice")]);
+      expect(github.checks()).toMatchObject([
+        { commit: "h1", summary: expect.stringContaining("The customer is paid twice") },
+        { commit: "h2", summary: expect.not.stringContaining("The customer is paid twice") },
+      ]);
+
+      yield* updatePullRequest({ head: "h1" });
+      expect(comments()).toEqual([expect.stringContaining("The customer is paid twice")]);
+    }),
+  );
+
+  test(
+    "is still why it was rejected after a later review passes",
+    effect(function* () {
+      const { comments, reviewWith } = yield* makeCommentWorld();
+      yield* reviewWith("rejected", [capped]);
+      yield* reviewWith("passed", [renamed]);
+
+      expect(comments()).toEqual([expect.stringContaining("The customer is paid twice")]);
+      expect(comments()).toEqual([expect.not.stringContaining("The name is misleading")]);
+    }),
+  );
+
+  test(
+    "never gets too long for GitHub, and doesn't tag the App",
+    effect(function* () {
+      const text = `@${APP_SLUG} `.repeat(60);
+      const findings = Array.from({ length: 20 }, () =>
+        findingWith({ severity: "blocker", trigger: text, effect: text, support: text }),
+      );
+      yield* decodeReviewReport(reportThat("rejected", findings));
+      const { github, comments, reviewWith } = yield* makeCommentWorld();
+      yield* reviewWith("rejected", findings);
+
+      expect(github.checks()[0]?.summary).toContain("more didn't fit here.");
+      expect(comments()).toEqual([expect.stringContaining("more didn't fit here.")]);
+      expect(containsAppTag(comments()[0] ?? "", APP_SLUG)).toBe(false);
     }),
   );
 });

@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import * as Option from "effect/Option";
 import { describeDecision } from "../../src/evaluation/describe_decision.ts";
+import type { ReportedReview } from "../../src/evaluation/history.ts";
 import type { Decision, Facts, Requirement, Review } from "../../src/policy/decide_approval.ts";
+import { findingWith, reportThat } from "../support/reports.ts";
 
 const revision = { base: "main", mergeBase: "m1", head: "abc1234f00ba7" };
 
@@ -38,7 +40,7 @@ const summaryOf = (decision: Decision, outcomes: ReadonlyArray<Outcome>, isRevie
   const reviews = outcomes.map((outcome) => ({ revision, outcome }));
   const ci = isReviewing ? Option.some({ failed: [], waiting: [] }) : Option.none();
 
-  return describeDecision({ ...facts, reviews }, decision, "enforce", Option.none(), ci).summary;
+  return describeDecision({ ...facts, reviews }, decision, "enforce", Option.none(), ci, []).summary;
 };
 
 describe("what a review decided", () => {
@@ -90,9 +92,91 @@ describe("what a review decided", () => {
       "enforce",
       Option.none(),
       Option.none(),
+      [],
     );
 
     expect(summary).not.toContain("review of");
+  });
+});
+
+describe("the findings that are shown", () => {
+  const reviewAt = (
+    finishedAt: number,
+    outcome: Review["outcome"],
+    effect: string,
+    head = revision.head,
+  ): ReportedReview => ({
+    revision: { ...revision, head },
+    outcome,
+    finishedAt,
+    report: reportThat(outcome === "passed" ? "passed" : "rejected", [findingWith({ effect })]),
+  });
+  const effectsShownFor = (reportedReviews: ReadonlyArray<ReportedReview>) => {
+    const { summary } = describeDecision(
+      { ...facts, reviews: reportedReviews },
+      { status: "waiting", requirements: [waiting] },
+      "enforce",
+      Option.none(),
+      Option.none(),
+      reportedReviews,
+    );
+
+    return [...summary.matchAll(/\*\*Effect:\*\* (.*)/g)].map(([, effect]) => effect);
+  };
+
+  test.each<[string, ReadonlyArray<ReportedReview>, string]>([
+    ["a pass", [reviewAt(1, "passed", "pass")], "pass"],
+    ["a rejection", [reviewAt(1, "rejected", "rejection")], "rejection"],
+    [
+      "a rejection, then a pass",
+      [reviewAt(1, "rejected", "rejection"), reviewAt(2, "passed", "pass")],
+      "rejection",
+    ],
+    [
+      "two rejections, whatever order they were saved in",
+      [reviewAt(2, "rejected", "newest"), reviewAt(1, "rejected", "oldest")],
+      "newest",
+    ],
+    [
+      "a rejection of an earlier commit, then a pass",
+      [reviewAt(1, "rejected", "earlier", "def5678"), reviewAt(2, "passed", "pass")],
+      "pass",
+    ],
+  ])("belong to the review that decided, after %s", (_, reportedReviews, expected) => {
+    expect(effectsShownFor(reportedReviews)).toEqual([expected]);
+  });
+
+  test("give way to what the review wasn't sure about when there are none", () => {
+    const report = { ...reportThat("rejected"), uncertainty: ["Whether the ledger retries"] };
+    const review: ReportedReview = { revision, outcome: "rejected", finishedAt: 1, report };
+    const { summary } = describeDecision(
+      { ...facts, reviews: [review] },
+      { status: "waiting", requirements: [waiting] },
+      "enforce",
+      Option.none(),
+      Option.none(),
+      [review],
+    );
+
+    expect(summary).toContain(
+      "until there's a new commit.\n\nIt wasn't sure about:\n\n- Whether the ledger retries\n\n| Rule |",
+    );
+  });
+
+  test("come between the outcome and the rules", () => {
+    const review = reviewAt(1, "rejected", "rejection");
+    const { summary } = describeDecision(
+      { ...facts, reviews: [review] },
+      { status: "waiting", requirements: [waiting] },
+      "enforce",
+      Option.none(),
+      Option.none(),
+      [review],
+    );
+
+    expect(summary).toMatch(
+      /^The review of .* new commit\.\n\n<details>[^]*<\/details>\n\n\| Rule \| Approvals \|/,
+    );
   });
 });
 

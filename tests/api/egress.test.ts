@@ -3,6 +3,7 @@ import * as BunServices from "@effect/platform-bun/BunServices";
 import * as Array from "effect/Array";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as HttpClient from "effect/http/HttpClient";
 import { HttpClientError, TransportError } from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -269,20 +270,29 @@ describe("the model", () => {
   );
 
   test.each([
-    ["another endpoint", "POST", "/v1/files", {}],
-    ["listing models", "GET", "/v1/models", {}],
-    ["fetching code", "GET", REFS, {}],
-    ["everything when there's no key", "POST", MODEL_ROUTE, { environment: {} }],
+    ["another endpoint", "POST", "/v1/files"],
+    ["listing models", "GET", "/v1/models"],
+    ["fetching code", "GET", REFS],
   ])(
     "refuses %s",
-    effect(function* (_, method, url, options) {
-      const { forwarded, send } = yield* makeInternet(options);
+    effect(function* (_, method, url) {
+      const { forwarded, send } = yield* makeInternet();
 
       expect((yield* send(MODEL, method, url)).status).toBe(403);
       expect(forwarded).toEqual([]);
     }),
   );
 });
+
+test.each<[string, Record<string, string>]>([
+  ["is missing", {}],
+  ["is blank, like a secret that CI doesn't have", { ANTHROPIC_API_KEY: "" }],
+])(
+  "nothing can be deployed when the model's key %s",
+  effect(function* (_, environment) {
+    expect(Exit.isFailure(yield* Effect.exit(makeInternet({ environment })))).toBe(true);
+  }),
+);
 
 test.each([
   ["fetching", "GET", REFS],

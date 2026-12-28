@@ -1,13 +1,14 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import * as Workflows from "alchemy/Workflows";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import { Activity } from "effect/workflow";
 import {
   PullRequest,
   pullRequestObjectName,
 } from "../durable_objects/pull_request/index.ts";
-import { ReviewOutcome, type ReviewRequest, ReviewWorkflow } from "./index.ts";
+import { type ReviewRequest, ReviewWorkflow } from "./index.ts";
+import { ReviewReport, toReviewOutcome } from "./report.ts";
 import { Reviewer } from "./reviewer.ts";
 
 /**
@@ -24,32 +25,35 @@ export const makeReviewWorkflow = Effect.gen(function* () {
   return Effect.fn("ReviewWorkflow.run")(function* (request: ReviewRequest) {
     const { repositoryId, pullRequestNumber } = request;
 
-    const outcome = yield* Activity.make({
+    const report = yield* Activity.make({
       name: "review",
-      success: ReviewOutcome,
-      execute: reviewer
-        .review(request)
-        .pipe(Effect.timeout(ATTEMPT_TIMEOUT), Effect.withErrorReporting, Effect.orDie),
+      success: Schema.NullOr(ReviewReport),
+      execute: reviewer.review(request).pipe(
+        Effect.timeout(ATTEMPT_TIMEOUT),
+        Effect.catchTag("ReviewStopped", () => Effect.succeed(null)),
+        Effect.withErrorReporting,
+        // Only a crash is worth retrying. The runner would give the same answer again.
+        Effect.catchTag("UnfinishedReview", () => Effect.succeed(null)),
+        Effect.orDie,
+      ),
     }).pipe(
       Cloudflare.Workflows.withStepConfig(CLOUDFLARE_LIMITS),
-      Effect.catchDefect(() => Effect.succeed("errored" as const)),
+      Effect.catchDefect(() => Effect.succeed(null)),
     );
 
     yield* Activity.make({
       name: "report",
       execute: pullRequestObjects
         .getByName(pullRequestObjectName(repositoryId, pullRequestNumber))
-        .receiveReviewEvent(request, outcome)
+        .receiveReviewEvent(request, report)
         // A call to another object can fail, even though its type says it can't.
         .pipe(Effect.withErrorReporting, Effect.orDie),
     });
 
-    return outcome;
+    return toReviewOutcome(report);
   });
 });
 
 /* Logistics */
 
-export const ReviewWorkflowLive = Workflows.layer(ReviewWorkflow, makeReviewWorkflow).pipe(
-  Layer.provide(Reviewer.layerMock),
-);
+export const ReviewWorkflowLive = Workflows.layer(ReviewWorkflow, makeReviewWorkflow);

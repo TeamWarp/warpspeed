@@ -6,7 +6,14 @@ import { gatherFacts } from "../../src/evaluation/gather_facts.ts";
 import { effect } from "../support/effect.ts";
 import { INSTALLATION_ID, makeFakeGitHub, REPOSITORY, type World } from "../support/fake_github.ts";
 
-const NO_HISTORY = { events: [], authors: [], approvals: [], reviews: [], hasOpenAppTag: false };
+const NO_HISTORY = {
+  events: [],
+  authors: [],
+  approvals: [],
+  reviews: [],
+  reportedReviews: [],
+  hasOpenAppTag: false,
+};
 
 const factsAbout = (changes: Partial<World>) => {
   const program = Effect.gen(function* () {

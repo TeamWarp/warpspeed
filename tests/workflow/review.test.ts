@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
 import type { ReviewOutcome } from "../../src/workflow/index.ts";
-import { Reviewer, ReviewerError, type Verdict } from "../../src/workflow/reviewer.ts";
+import { ReviewStopped } from "../../src/durable_objects/review_runner/index.ts";
+import { UnfinishedReview } from "../../src/workflow/report.ts";
 import { effect, effectAt, errorsReportedDuring, logsDuring } from "../support/effect.ts";
 import type { World } from "../support/fake_github.ts";
 import { provideRuntime } from "../support/in_memory.ts";
-import { makeWorld } from "../support/world.ts";
+import { reportThat, usage } from "../support/reports.ts";
+import { makeWorld, type ReviewerAnswer } from "../support/world.ts";
 
 const policyWith = ({ mode = "enforce", run = "every_push" } = {}) => `
 version: 1
@@ -57,7 +58,7 @@ const makeReviewWorld = Effect.fnUntraced(function* (changes: Partial<World> = {
   });
   const answerReview = Effect.fnUntraced(function* (
     commit: string,
-    verdict: Effect.Effect<Verdict, ReviewerError>,
+    verdict: ReviewerAnswer,
   ) {
     yield* finishReview(commit, verdict);
     yield* pullRequests.runJobs;
@@ -83,9 +84,12 @@ const REVIEWING = "Reviewing";
 const APPROVED = "Approved";
 const WAITING = "Waiting for approval from anyone who isn't an author";
 
-const passes = Effect.succeed("passed" as const);
-const rejects = Effect.succeed("rejected" as const);
-const crashes = Effect.fail(new ReviewerError({ message: "The container crashed" }));
+const passes = Effect.succeed(reportThat("passed"));
+const rejects = Effect.succeed(reportThat("rejected"));
+const crashes: ReviewerAnswer = Effect.die(new Error("The container crashed"));
+const endsWithoutReport = Effect.fail(
+  new UnfinishedReview({ reason: "the model failed (529)", usage }),
+);
 
 describe("a review", () => {
   test(
@@ -137,7 +141,7 @@ describe("a review", () => {
         pullRequestNumber: 1,
         revision: { base: "main", mergeBase: "merge-base-with-main", head: "h1" },
       };
-      pullRequests.saveIn("42/1", "review", { request, outcome: null });
+      pullRequests.saveIn("42/1", "latest-review", { request, outcome: null });
       yield* pushCommit("h1");
 
       expect(startedReviews()).toEqual([request]);
@@ -171,7 +175,7 @@ describe("a review", () => {
     }),
   );
 
-  test.each<[string, Effect.Effect<Verdict, ReviewerError>, Array<string>]>([
+  test.each<[string, ReviewerAnswer, Array<string>]>([
     ["passed, so it isn't repeated", passes, ["h1"]],
     ["was rejected, so it isn't repeated", rejects, ["h1"]],
     ["crashed, so the next commit gets one", crashes, ["h1", "h2"]],
@@ -275,6 +279,63 @@ describe("a running review", () => {
   );
 });
 
+describe("the container of a review", () => {
+  test(
+    "is destroyed when the review is stopped, even if its run can't be",
+    effect(function* () {
+      const { commitsWithDestroyedContainers, refuseToStopReviews, stoppedCommits, pushCommit } =
+        yield* makeReviewWorld();
+      refuseToStopReviews();
+      yield* pushCommit("h1");
+      expect(commitsWithDestroyedContainers()).toEqual([]);
+
+      yield* pushCommit("h2");
+      expect(stoppedCommits()).toEqual([]);
+      expect(commitsWithDestroyedContainers()).toEqual(["h1"]);
+    }),
+  );
+
+  test(
+    "is destroyed when we give up on the review",
+    effect(function* () {
+      const { pullRequests, commitsWithDestroyedContainers, pushCommit } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* pullRequests.runReviewDeadline;
+
+      expect(commitsWithDestroyedContainers()).toEqual(["h1"]);
+    }),
+  );
+
+  test(
+    "is left to the runner when the review finishes",
+    effect(function* () {
+      const { commitsWithDestroyedContainers, pushCommit, answerReview } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* answerReview("h1", passes);
+      yield* pushCommit("h2");
+
+      expect(commitsWithDestroyedContainers()).toEqual([]);
+    }),
+  );
+
+  test(
+    "never holds up the next review if it can't be destroyed",
+    effect(function* () {
+      const { refuseToDestroyContainers, reviewedCommits, pushCommit } = yield* makeReviewWorld();
+      refuseToDestroyContainers();
+      yield* pushCommit("h1");
+      const logs = yield* logsDuring(pushCommit("h2"));
+
+      expect(reviewedCommits()).toEqual(["h1", "h2"]);
+      expect(logs).toContainEqual({
+        message: "Couldn't destroy a review's container",
+        "github.repository": "acme/app",
+        "github.pull_request": 1,
+      });
+    }),
+  );
+});
+
 describe("a review that takes too long", () => {
   test(
     "counts as an error after 17 minutes",
@@ -368,7 +429,7 @@ test(
 );
 
 describe("the outcome of a review", () => {
-  test.each<[ReviewOutcome, Effect.Effect<Verdict, ReviewerError>, object, string]>([
+  test.each<[ReviewOutcome, ReviewerAnswer, object, string]>([
     [
       "passed",
       passes,
@@ -384,6 +445,12 @@ describe("the outcome of a review", () => {
     [
       "errored",
       crashes,
+      { status: "queued", title: WAITING },
+      "The review of `h1` didn't finish, so this needs a person.",
+    ],
+    [
+      "errored",
+      endsWithoutReport,
       { status: "queued", title: WAITING },
       "The review of `h1` didn't finish, so this needs a person.",
     ],
@@ -414,7 +481,7 @@ describe("the outcome of a review", () => {
     }),
   );
 
-  test.each<[ReviewOutcome, Effect.Effect<Verdict, ReviewerError>, string]>([
+  test.each<[ReviewOutcome, ReviewerAnswer, string]>([
     ["passed", passes, APPROVED],
     ["rejected", rejects, WAITING],
     ["errored", crashes, WAITING],
@@ -429,6 +496,29 @@ describe("the outcome of a review", () => {
 
       expect(reviewedCommits()).toEqual(["h1", "h2"]);
       expect(titleOn("h1")).toBe(title);
+    }),
+  );
+
+  test(
+    "doesn't count if it came from the mock reviewer",
+    effect(function* () {
+      const { pullRequests, reviewedCommits, titleOn, pushCommit, answerReview } =
+        yield* makeReviewWorld();
+      const request = {
+        reviewId: "saved by the mock",
+        installationId: 7,
+        repositoryId: 42,
+        repository: "acme/app",
+        pullRequestNumber: 1,
+        revision: { base: "main", mergeBase: "merge-base-with-main", head: "h1" },
+      };
+      pullRequests.saveIn("42/1", "review", { request, outcome: "rejected" });
+      pullRequests.saveIn("42/1", "past-review:1", { request, outcome: "rejected" });
+      yield* pushCommit("h1");
+      expect(reviewedCommits()).toEqual(["h1"]);
+
+      yield* answerReview("h1", passes);
+      expect(titleOn("h1")).toBe(APPROVED);
     }),
   );
 
@@ -480,7 +570,9 @@ describe("the outcome of a review", () => {
       yield* pullRequests.runJobs;
 
       for (const request of startedReviews()) {
-        yield* provideRuntime(pullRequests.objectNamed("42/1").receiveReviewEvent(request, "passed"));
+        yield* provideRuntime(
+          pullRequests.objectNamed("42/1").receiveReviewEvent(request, reportThat("passed")),
+        );
       }
       expect(pullRequests.pendingJobs()).toBe(0);
 
@@ -538,22 +630,25 @@ describe("the outcome of a review", () => {
       const reviewAndCrash = Effect.andThen(pushCommit("h1"), answerReview("h1", crashes));
 
       expect(yield* errorsReportedDuring(Effect.orDie(reviewAndCrash))).toMatchObject([
-        { _tag: "ReviewerError", message: "The container crashed" },
+        { message: "The container crashed" },
       ]);
     }),
   );
+
+  test.each<[string, ReviewerAnswer, ReadonlyArray<object>]>([
+    [
+      "is reported as an error when Pi ends without a report",
+      endsWithoutReport,
+      [{ _tag: "UnfinishedReview", message: "The review didn't finish: the model failed (529)" }],
+    ],
+    ["isn't an error when we stopped it ourselves", Effect.fail(new ReviewStopped()), []],
+  ])(
+    "%s",
+    effect(function* (_, answer, expected) {
+      const { pushCommit, answerReview } = yield* makeReviewWorld();
+      const reviewAndAnswer = Effect.andThen(pushCommit("h1"), answerReview("h1", answer));
+
+      expect(yield* errorsReportedDuring(Effect.orDie(reviewAndAnswer))).toMatchObject(expected);
+    }),
+  );
 });
-
-test(
-  "the mock reviewer never passes a change, because it runs in production",
-  effectAt(NOON, function* () {
-    const { startedReviews, pushCommit } = yield* makeReviewWorld();
-    yield* pushCommit("h1");
-    const verdicts = yield* Effect.forEach(startedReviews(), (request) =>
-      Effect.flatMap(Reviewer, ({ review }) => review(request)),
-    ).pipe(Effect.provide(Reviewer.layerMock), Effect.forkChild);
-    yield* TestClock.adjust("1 minute");
-
-    expect(yield* Fiber.join(verdicts)).toEqual(["rejected"]);
-  }),
-);

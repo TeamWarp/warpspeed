@@ -4,11 +4,21 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
-import { type GivenApproval, type HistoryEvent, isHistoryEvent } from "../../evaluation/history.ts";
+import {
+  type GivenApproval,
+  type HistoryEvent,
+  isHistoryEvent,
+  type ReportedReview,
+} from "../../evaluation/history.ts";
 import type { PublishedCheck } from "../../github/client.ts";
 import type { AppTag, WebhookEvent } from "../../github/events.ts";
 import type { Decision, Facts, Review } from "../../policy/decide_approval.ts";
 import type { ReviewOutcome, ReviewRequest } from "../../workflow/index.ts";
+import type { ReviewReport } from "../../workflow/report.ts";
+
+/** The mock reviewer's results are still saved under `review` and `past-review:`. Never read those. */
+const LATEST_REVIEW = "latest-review";
+const EARLIER_REVIEW = "earlier-review:";
 
 export const makeStore = Effect.gen(function* () {
   const { storage } = yield* Cloudflare.DurableObjectState;
@@ -16,23 +26,24 @@ export const makeStore = Effect.gen(function* () {
   const recordEvent = (event: HistoryEvent) => storage.put(`event:${event.delivery}`, event);
 
   const readHistory = Effect.gen(function* () {
-    const { events, authors, approvals, pastReviews, latestReview } = yield* Effect.all(
+    const { events, authors, approvals, earlierReviews, latestReview } = yield* Effect.all(
       {
         events: storage.list<WebhookEvent>({ prefix: "event:" }),
         authors: storage.get<ReadonlyArray<string>>("authors"),
         approvals: storage.list<GivenApproval>({ prefix: "approval:" }),
-        pastReviews: storage.list<SavedReview>({ prefix: "past-review:" }),
+        earlierReviews: storage.list<SavedReview>({ prefix: EARLIER_REVIEW }),
         latestReview: findReview,
       },
       { concurrency: "unbounded" },
     );
-    const savedReviews = [...pastReviews.values(), ...Array.fromNullishOr(latestReview)];
+    const savedReviews = [...earlierReviews.values(), ...Array.fromNullishOr(latestReview)];
 
     return {
       events: Array.filter(Array.fromIterable(events.values()), isHistoryEvent),
       authors: authors ?? [],
       approvals: Array.fromIterable(approvals.values()),
       reviews: Array.getSomes(Array.map(savedReviews, toFinishedReview)),
+      reportedReviews: Array.getSomes(Array.map(savedReviews, toReportedReview)),
       hasOpenAppTag: yield* hasOpenAppTag,
     };
   });
@@ -60,14 +71,14 @@ export const makeStore = Effect.gen(function* () {
 
   const recordStatusComment = (comment: StatusComment) => storage.put("status-comment", comment);
 
-  const findReview = storage.get<SavedReview>("review");
+  const findReview = storage.get<SavedReview>(LATEST_REVIEW);
 
-  const recordReview = (review: SavedReview) => storage.put("review", review);
+  const recordReview = (review: SavedReview) => storage.put(LATEST_REVIEW, review);
 
   const archiveReview = (review: SavedReview) =>
-    storage.put(`past-review:${review.request.reviewId}`, review);
+    storage.put(`${EARLIER_REVIEW}${review.request.reviewId}`, review);
 
-  const deleteReview = storage.delete("review");
+  const deleteReview = storage.delete(LATEST_REVIEW);
 
   const recordAppTag = (appTag: SavedAppTag) =>
     storage.put(`app-tag:${appTag.commentId}`, appTag);
@@ -120,6 +131,13 @@ export const makeStore = Effect.gen(function* () {
 const toFinishedReview = ({ request, outcome }: SavedReview): Option.Option<Review> =>
   outcome === null ? Option.none() : Option.some({ revision: request.revision, outcome });
 
+const toReportedReview = (saved: SavedReview): Option.Option<ReportedReview> => {
+  if (saved.outcome === null || saved.report === null) return Option.none();
+
+  const { request, outcome, report, finishedAt } = saved;
+  return Option.some({ revision: request.revision, outcome, report, finishedAt });
+};
+
 /* Types */
 
 interface StatusComment {
@@ -127,9 +145,18 @@ interface StatusComment {
   readonly commentId: string | undefined;
 }
 
-interface SavedReview {
+type SavedReview = RunningReview | FinishedReview;
+
+interface RunningReview {
   readonly request: ReviewRequest;
-  readonly outcome: ReviewOutcome | null;
+  readonly outcome: null;
+}
+
+interface FinishedReview {
+  readonly request: ReviewRequest;
+  readonly outcome: ReviewOutcome;
+  readonly report: ReviewReport | null;
+  readonly finishedAt: number;
 }
 
 export interface SavedAppTag extends AppTag {

@@ -6,6 +6,7 @@
 - Type check with `bun check`, not `tsc`.
 - Bun loads `.env` automatically, so don't use dotenv.
 - Code in `src/` runs in Cloudflare Workers, not Bun. `Bun.*` APIs don't exist there.
+- `src/container/` is the exception: it runs on Bun, inside the review container. The Worker also imports its `index.ts`, so that file can't use Bun or import Pi.
 - Use Effect generator functions and the `effect` standard library over native equivalents.
 - Use GitHub's GraphQL API. Fall back to REST only for what GraphQL doesn't support.
 

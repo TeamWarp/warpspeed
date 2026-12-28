@@ -9,7 +9,6 @@ import * as TestClock from "effect/testing/TestClock";
 import type { ReviewEnding, ReviewProgress } from "../../src/container/index.ts";
 import { makeReviewRunner } from "../../src/durable_objects/review_runner/index.ts";
 import type { ReviewRequest } from "../../src/workflow/index.ts";
-import type { ReviewUsage } from "../../src/workflow/report.ts";
 import { effectAt, errorsReportedDuring, logsDuring } from "../support/effect.ts";
 import {
   INSTALLATION_ID,
@@ -20,6 +19,7 @@ import {
 } from "../support/fake_github.ts";
 import { report } from "../support/fake_model.ts";
 import { inMemoryNamespace, provideRuntime } from "../support/in_memory.ts";
+import { usage } from "../support/reports.ts";
 
 const NOON = new Date("2026-01-01T12:00:00Z");
 
@@ -30,21 +30,6 @@ const request: ReviewRequest = {
   repository: REPOSITORY,
   pullRequestNumber: 1,
   revision: { base: "main", mergeBase: "m1", head: "h1" },
-};
-
-const usage: ReviewUsage = {
-  model: "claude-opus-5-6",
-  durationMs: 240_000,
-  turns: 9,
-  gitCalls: 30,
-  submissions: 1,
-  inputTokens: 100,
-  outputTokens: 200,
-  cacheReadTokens: 300,
-  cacheWriteTokens: 400,
-  costUsd: 1.5,
-  changedFiles: 4,
-  changedFilesRead: 3,
 };
 
 const reported: ReviewEnding = { _tag: "Reported", report, usage };
