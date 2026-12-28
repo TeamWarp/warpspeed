@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as String from "effect/String";
-import { makeGitTools } from "../../src/container/git_tools.ts";
+import { makeGitTools } from "../../src/container/tools/git.ts";
 import { type Files, largeFile } from "../support/origin_repository.ts";
 import { prepareOffline, withGit } from "../support/review_repository.ts";
 
@@ -11,6 +11,7 @@ type ToolName = keyof ReturnType<typeof makeGitTools>;
 const openTools = Effect.fnUntraced(function* (files: {
   readonly mergeBase?: Files;
   readonly head: Files;
+  readonly defaultBranch?: Files;
 }) {
   const { repository, originalDiff } = yield* prepareOffline({ mergeBase: {}, ...files });
   const gitTools = makeGitTools(repository);
@@ -382,6 +383,43 @@ describe("getDiff", () => {
   );
 
   test(
+    "can list only the changed files, with their lines added and deleted",
+    withGit(function* () {
+      const { use } = yield* openTools({
+        mergeBase: {
+          "app.ts": "1\n2\n3\n",
+          "deleted/old.ts": "gone\n",
+          "from/data.csv": largeFile("moved"),
+          "same.ts": "same\n",
+        },
+        head: {
+          "app.ts": "1\ntwo\n3\n4\n",
+          "logo.png": "\0",
+          "new\nline ünï.ts": "new\n",
+          "same.ts": "same\n",
+          "to/data.csv": largeFile("moved"),
+        },
+      });
+      const listFiles = (input: object = {}) => use("getDiff", { filesOnly: true, ...input });
+
+      expect((yield* listFiles()).split("\n")).toEqual([
+        "2\t1\tapp.ts",
+        "0\t1\tdeleted/old.ts",
+        "0\t1\tfrom/data.csv",
+        "-\t-\tlogo.png",
+        "1\t0\tnew\\nline ünï.ts",
+        "1\t0\tto/data.csv",
+      ]);
+      expect(yield* listFiles({ roots: ["deleted", "app.ts"], context: 5 })).toBe(
+        "2\t1\tapp.ts\n0\t1\tdeleted/old.ts",
+      );
+      expect(yield* listFiles({ offset: 2, limit: 1 })).toBe(
+        "0\t1\tdeleted/old.ts\n\n[Continue with offset=3; 6 lines total.]",
+      );
+    }),
+  );
+
+  test(
     "says when nothing changed",
     withGit(function* () {
       const { use } = yield* openTools({
@@ -390,9 +428,29 @@ describe("getDiff", () => {
       });
 
       expect(yield* use("getDiff", { roots: ["app.ts"] })).toBe("(no results)");
+      expect(yield* use("getDiff", { filesOnly: true })).toBe("(no results)");
     }),
   );
 });
+
+test(
+  "the default branch can be read as it is now, but isn't part of the diff",
+  withGit(function* () {
+    const { use, originalDiff } = yield* openTools({
+      mergeBase: { "app.ts": "old\n" },
+      head: { "app.ts": "new\n" },
+      defaultBranch: { "app.ts": "moved on\n", "docs/rules.md": "moved rules\n" },
+    });
+    const revision = "defaultBranch";
+
+    expect(yield* use("readFile", { path: "docs/rules.md", revision })).toBe("1:moved rules\n2:");
+    expect(yield* use("listFiles", { revision })).toBe("app.ts\ndocs/rules.md");
+    expect(yield* use("searchCode", { patterns: ["moved"], revision })).toBe(
+      "app.ts:1:moved on\ndocs/rules.md:1:moved rules",
+    );
+    expect(`${yield* use("getDiff", {})}\n`).toBe(originalDiff);
+  }),
+);
 
 describe("every tool", () => {
   test(

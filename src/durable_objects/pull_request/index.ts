@@ -34,7 +34,7 @@ import {
 } from "./status_comment.ts";
 import { makeStore, Store } from "./store.ts";
 
-const REVIEW_DEADLINE = Duration.minutes(30);
+const REVIEW_DEADLINE = Duration.minutes(40);
 
 export const makePullRequest = Effect.gen(function* () {
   const store = yield* Store;

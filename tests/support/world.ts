@@ -5,8 +5,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { AppSlug } from "../../src/github/app.ts";
 import { decodeEvent } from "../../src/github/events.ts";
-import { makePullRequest } from "../../src/durable_objects/pull_request/service.ts";
-import { makeRepository } from "../../src/durable_objects/repository/service.ts";
+import { makePullRequest } from "../../src/durable_objects/pull_request/index.ts";
+import { makeRepository } from "../../src/durable_objects/repository/index.ts";
 import { makeRouteEvent } from "../../src/api/route_event.ts";
 import { type ReviewRequest, ReviewWorkflow } from "../../src/workflow/index.ts";
 import {

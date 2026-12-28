@@ -277,11 +277,11 @@ describe("a running review", () => {
 
 describe("a review that takes too long", () => {
   test(
-    "counts as an error after 10 minutes",
+    "counts as an error after 17 minutes",
     effectAt(NOON, function* () {
       const { pullRequests, titleOn, pushCommit, waitForReview } = yield* makeReviewWorld();
       yield* pushCommit("h1");
-      yield* TestClock.adjust("9 minutes");
+      yield* TestClock.adjust("16 minutes");
       yield* pullRequests.runJobs;
       expect(titleOn("h1")).toBe(REVIEWING);
 
@@ -293,12 +293,12 @@ describe("a review that takes too long", () => {
   );
 
   test(
-    "is given up on after 30 minutes if its run has died",
+    "is given up on after 40 minutes if its run has died",
     effectAt(NOON, function* () {
       const { pullRequests, reviewedCommits, stoppedCommits, titleOn, pushCommit, finishCi } =
         yield* makeReviewWorld();
       yield* pushCommit("h1");
-      expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(30)]);
+      expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(40)]);
 
       yield* pullRequests.runReviewDeadline;
       yield* pullRequests.runJobs;
@@ -332,7 +332,7 @@ describe("a review that takes too long", () => {
       yield* TestClock.adjust("5 minutes");
       yield* pushCommit("h2");
 
-      expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(35)]);
+      expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(45)]);
     }),
   );
 
@@ -344,7 +344,7 @@ describe("a review that takes too long", () => {
       yield* TestClock.adjust("5 minutes");
       yield* finishCi();
 
-      expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(30)]);
+      expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(40)]);
     }),
   );
 });

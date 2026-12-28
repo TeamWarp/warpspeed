@@ -5,33 +5,33 @@ import * as Number from "effect/Number";
 import * as Schema from "effect/Schema";
 import * as String from "effect/String";
 import { Minimatch } from "minimatch";
-import { runGit } from "./git.ts";
-import { selectPage } from "./page.ts";
+import { runGit } from "../git.ts";
+import { selectPage } from "../page.ts";
 import {
   DIFF_OPTIONS,
   type PinnedRevision,
   type ReviewRepository,
   type TrackedFile,
-} from "./repository.ts";
+} from "../repository.ts";
 
 export const makeGitTools = (repository: ReviewRepository) => ({
   readFile: makeGitTool({
-    description: `Read a tracked text file with line numbers. offset is 1-based, limit in lines. ${ABOUT_PATHS} ${ABOUT_PAGES}`,
+    description: `Read a tracked text file with line numbers. offset is 1-based, limit in lines. ${ABOUT_PATHS} ${ABOUT_REVISIONS} ${ABOUT_PAGES}`,
     parameters: ReadFileInput,
     listLines: (input) => readNumberedLines(repository, input),
   }),
   searchCode: makeGitTool({
-    description: `Search tracked text, including hidden files. patterns are ORed, PCRE2 by default or set literal:true. One line per match with path:line:text; context (0–30) adds neighboring lines. No silent multiline fallback. Files over 2 MiB are only searched if the change touches them. ${ABOUT_PATHS} ${ABOUT_ROOTS} ${ABOUT_GLOBS} ${ABOUT_PAGES}`,
+    description: `Search tracked text, including hidden files. patterns are ORed, PCRE2 by default or set literal:true. One line per match with path:line:text; context (0–30) adds neighboring lines. No silent multiline fallback. Files over 2 MiB are only searched if the change touches them. ${ABOUT_PATHS} ${ABOUT_REVISIONS} ${ABOUT_ROOTS} ${ABOUT_GLOBS} ${ABOUT_PAGES}`,
     parameters: SearchCodeInput,
     listLines: (input) => searchTrackedText(repository, input),
   }),
   listFiles: makeGitTool({
-    description: `List tracked file paths recursively, including hidden files. ${ABOUT_PATHS} ${ABOUT_ROOTS} ${ABOUT_GLOBS} ${ABOUT_PAGES}`,
+    description: `List tracked file paths recursively, including hidden files. ${ABOUT_PATHS} ${ABOUT_REVISIONS} ${ABOUT_ROOTS} ${ABOUT_GLOBS} ${ABOUT_PAGES}`,
     parameters: ListFilesInput,
     listLines: (input) => listTrackedPaths(repository, input),
   }),
   getDiff: makeGitTool({
-    description: `Unified base-to-head diff. Optional roots narrow to paths, context sets hunk context lines. ${ABOUT_PATHS} ${ABOUT_ROOTS} ${ABOUT_PAGES}`,
+    description: `The pull request's changes, as a unified diff from base to head. Optional roots narrow to paths, context sets hunk context lines. filesOnly:true lists the changed files instead, each after its lines added and deleted (- if binary), with a moved file under both paths. ${ABOUT_PATHS} ${ABOUT_ROOTS} ${ABOUT_PAGES}`,
     parameters: GetDiffInput,
     listLines: (input) => diffBaseToHead(repository, input),
   }),
@@ -93,30 +93,23 @@ const listTrackedPaths = Effect.fnUntraced(function* (
   { revision = "head", ...input }: typeof ListFilesInput.Type,
 ) {
   const { files } = repository[revision];
-  const roots = yield* requireRoots(files, input.roots);
-  const isInScope = ({ path }: TrackedFile) =>
-    Array.isReadonlyArrayEmpty(roots) || Array.some(roots, (root) => isAtOrInside(path, root));
-  const listed = Array.filter(Array.filter(files, isInScope), matchesGlobs(input));
+  const isInRoots = matchesRoots(yield* requireRoots(files, input.roots));
+  const inRoots = Array.filter(files, ({ path }) => isInRoots(path));
+  const listed = Array.filter(inRoots, matchesGlobs(input));
 
   return Array.map(listed, ({ path }) => escapeLineBreaks(path));
 });
 
 const diffBaseToHead = Effect.fnUntraced(function* (
   repository: ReviewRepository,
-  { roots, context = 3 }: typeof GetDiffInput.Type,
+  { roots, context = 3, filesOnly = false }: typeof GetDiffInput.Type,
 ) {
-  const { base, head } = repository;
-  const paths = yield* requireRoots(Array.appendAll(head.files, base.files), roots);
-  const diff = yield* readGit(repository, [
-    "diff",
-    ...DIFF_OPTIONS,
-    `-U${context}`,
-    base.commit,
-    head.commit,
-    "--",
-    ...paths,
-  ]);
+  if (filesOnly) {
+    const files = yield* readDiff(repository, roots, ["--numstat", "--no-renames", "-z"]);
+    return Array.map(Array.dropRight(String.split(files, "\0"), 1), escapeLineBreaks);
+  }
 
+  const diff = yield* readDiff(repository, roots, [`-U${context}`]);
   return Array.dropRight(String.split(diff, "\n"), 1);
 });
 
@@ -155,6 +148,25 @@ const readGit = (
     }),
   );
 
+const readDiff = Effect.fnUntraced(function* (
+  repository: ReviewRepository,
+  roots: ReadonlyArray<string> | undefined,
+  options: ReadonlyArray<string>,
+) {
+  const { base, head } = repository;
+  const paths = yield* requireRoots(Array.appendAll(head.files, base.files), roots);
+
+  return yield* readGit(repository, [
+    "diff",
+    ...DIFF_OPTIONS,
+    ...options,
+    base.commit,
+    head.commit,
+    "--",
+    ...paths,
+  ]);
+});
+
 const requireReadableFile = Effect.fnUntraced(function* (
   { files }: PinnedRevision,
   requestedPath: string,
@@ -177,7 +189,7 @@ const requireRoots = Effect.fnUntraced(function* (
   files: ReadonlyArray<TrackedFile>,
   requestedRoots: ReadonlyArray<string> = [],
 ) {
-  const roots = Array.map(requestedRoots, String.replace(/^\.\/(?=.)|\/$/g, ""));
+  const roots = Array.map(requestedRoots, normalizeRoot);
   const unknownRoots = Array.filter(
     roots,
     (root) => root !== "." && !Array.some(files, ({ path }) => isAtOrInside(path, root)),
@@ -188,6 +200,16 @@ const requireRoots = Effect.fnUntraced(function* (
 
   return Array.contains(roots, ".") ? [] : roots;
 });
+
+export const matchesRoots = (requestedRoots: ReadonlyArray<string> = []) => {
+  const roots = Array.map(requestedRoots, normalizeRoot);
+  const isWholeRepository = Array.isReadonlyArrayEmpty(roots) || Array.contains(roots, ".");
+
+  return (path: string) =>
+    isWholeRepository || Array.some(roots, (root) => isAtOrInside(path, root));
+};
+
+const normalizeRoot = String.replace(/^\.\/(?=.)|\/$/g, "");
 
 const isAtOrInside = (path: string, root: string) => path === root || path.startsWith(`${root}/`);
 
@@ -240,7 +262,9 @@ const escapeLineBreaks = String.replaceAll("\n", "\\n");
 
 /* Schemas */
 
-const ABOUT_PATHS = "Repo-relative paths; revision defaults to head where available.";
+const ABOUT_PATHS = "Repo-relative paths.";
+const ABOUT_REVISIONS =
+  "revision is head (the change, default), base (what the change started from) or defaultBranch (the latest default branch, which can include unrelated changes).";
 const ABOUT_ROOTS = "roots are literal directories or files, default whole repo.";
 const ABOUT_GLOBS = "include/exclude are glob lists (basename or repo-relative, ** allowed).";
 const ABOUT_PAGES =
@@ -252,7 +276,9 @@ const intBetween = (minimum: number, maximum: number) =>
 const Strings = Schema.Array(Schema.String).check(Schema.isMinLength(1), Schema.isMaxLength(50));
 
 const pageFields = { offset: intBetween(1, 10_000_000), limit: intBetween(1, 2_000) };
-const revisionField = { revision: Schema.optionalKey(Schema.Literals(["head", "base"])) };
+const revisionField = {
+  revision: Schema.optionalKey(Schema.Literals(["head", "base", "defaultBranch"])),
+};
 const rootsField = { roots: Schema.optionalKey(Strings) };
 const globFields = { include: Schema.optionalKey(Strings), exclude: Schema.optionalKey(Strings) };
 
@@ -277,7 +303,12 @@ const ListFilesInput = Schema.Struct({
   ...pageFields,
 });
 
-const GetDiffInput = Schema.Struct({ ...rootsField, context: intBetween(0, 100), ...pageFields });
+export const GetDiffInput = Schema.Struct({
+  ...rootsField,
+  context: intBetween(0, 100),
+  filesOnly: Schema.optionalKey(Schema.Boolean),
+  ...pageFields,
+});
 
 /* Types */
 
