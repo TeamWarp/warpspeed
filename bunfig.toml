@@ -1,0 +1,5 @@
+[lint]
+plugins = ["./lint/plugin.js"]
+
+[lint.rules]
+"warpspeed/switch-ends-in-absurd" = "error"

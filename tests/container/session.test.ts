@@ -17,8 +17,8 @@ import {
   openReviewSession,
   ReviewModel,
   runReviewSession,
-  type UnfinishedReview,
-} from "../../src/container/index.ts";
+} from "../../src/container/session.ts";
+import type { UnfinishedReview } from "../../src/workflow/report.ts";
 import { effect } from "../support/effect.ts";
 import {
   callTools,
@@ -267,6 +267,7 @@ describe("running a review", () => {
 
       expect(rest).toEqual({ report });
       expect(usage).toEqual({
+        model: "fake-model",
         durationMs: expect.any(Number),
         turns: 3,
         gitCalls: 2,
@@ -333,7 +334,11 @@ describe("running a review", () => {
     withModel(unasked.layer, function* () {
       const error = yield* Effect.flip(reviewChange({ "AGENTS.md": "\0" }));
 
-      expect(error._tag).toBe("UnreadableRules");
+      expect(error).toMatchObject({
+        _tag: "UnfinishedReview",
+        reason: "A rules file on the default branch isn't readable text",
+        usage: { turns: 0, costUsd: 0, changedFiles: 1, changedFilesRead: 0 },
+      });
       expect(unasked.requests).toEqual([]);
     }),
   );

@@ -8,6 +8,7 @@ import {
   type ReviewOutcome,
   type ReviewRequest,
   ReviewWorkflow,
+  toReviewAttributes,
 } from "../../workflow/index.ts";
 import type { JobScheduling, Target } from "./jobs.ts";
 import { Store } from "./store.ts";
@@ -78,13 +79,6 @@ export const giveUpOnReviewIfUnfinished = Effect.fnUntraced(function* (
     Effect.annotateLogs(toReviewAttributes(request)),
   );
   yield* stopReview(request);
-});
-
-export const toReviewAttributes = (request: ReviewRequest) => ({
-  "github.repository": request.repository,
-  "github.pull_request": request.pullRequestNumber,
-  "github.commit": request.revision.head,
-  "warpspeed.review_id": request.reviewId,
 });
 
 /* Helpers */

@@ -28,23 +28,27 @@ const fileAt = ({ files }: PinnedRevision, path: string) =>
   Array.filter(files, (file) => file.path === path);
 
 describe("preparing a repository", () => {
-  test(
-    "pins the merge base, the head and the default branch",
+  test.each([
+    ["sha1", 40],
+    ["sha256", 64],
+  ] as const)("pins the merge base, the head and the default branch (%s)", (objectFormat, length) =>
     withGit(function* () {
       const { repository, revision, defaultCommit } = yield* prepareOffline({
         mergeBase: { "app.ts": "before\n" },
         head: { "app.ts": "after\n" },
         defaultBranch: { "AGENTS.md": "rules\n" },
+        objectFormat,
       });
       const pathsIn = ({ files }: PinnedRevision) => Array.map(files, ({ path }) => path);
 
+      expect(revision.head).toHaveLength(length);
       expect(repository.base.commit).toBe(revision.mergeBase);
       expect(repository.head.commit).toBe(revision.head);
       expect(repository.defaultBranch.commit).toBe(defaultCommit);
       expect(pathsIn(repository.base)).toEqual(["app.ts"]);
       expect(pathsIn(repository.head)).toEqual(["app.ts"]);
       expect(pathsIn(repository.defaultBranch)).toEqual(["AGENTS.md"]);
-    }),
+    })(),
   );
 
   test(

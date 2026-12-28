@@ -20,5 +20,12 @@ export const ReviewWorkflow = Workflow.make("Review", {
   idempotencyKey: ({ reviewId }) => reviewId,
 }).annotate(Workflow.CaptureDefects, false);
 
+export const toReviewAttributes = (request: ReviewRequest) => ({
+  "github.repository": request.repository,
+  "github.pull_request": request.pullRequestNumber,
+  "github.commit": request.revision.head,
+  "warpspeed.review_id": request.reviewId,
+});
+
 export type ReviewOutcome = typeof ReviewOutcome.Type;
 export type ReviewRequest = typeof ReviewRequest.Type;

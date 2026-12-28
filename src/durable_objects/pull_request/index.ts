@@ -14,9 +14,10 @@ import { AppSlug, GitHubApp } from "../../github/app.ts";
 import { GitHub } from "../../github/client.ts";
 import { findAppTag, type WebhookEvent } from "../../github/events.ts";
 import { Teams } from "../../policy/teams.ts";
-import type {
-  ReviewOutcome,
-  ReviewRequest,
+import {
+  type ReviewOutcome,
+  type ReviewRequest,
+  toReviewAttributes,
 } from "../../workflow/index.ts";
 import { checkAppTags } from "./app_tags.ts";
 import { publishCheckIfChanged, toCommitCheck } from "./check.ts";
@@ -26,7 +27,6 @@ import {
   finishReviewUnlessStale,
   giveUpOnReviewIfUnfinished,
   startReviewIfReady,
-  toReviewAttributes,
 } from "./review.ts";
 import {
   publishStatusComment,

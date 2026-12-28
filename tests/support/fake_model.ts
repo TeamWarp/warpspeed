@@ -13,7 +13,7 @@ import {
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { ReviewModel } from "../../src/container/index.ts";
+import { ReviewModel } from "../../src/container/session.ts";
 import type { ReviewReport } from "../../src/workflow/report.ts";
 
 export const makeFakeModel = (responses: ReadonlyArray<FauxResponseStep>) => {

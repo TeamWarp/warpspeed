@@ -16,7 +16,8 @@ export const APP_SLUG = "acme-reviewer";
 
 const APP_ID = "1234";
 const TOKEN = "installation-token";
-const REPOSITORY_ID = 42;
+export const READ_ONLY_TOKEN = "read-only-token";
+export const REPOSITORY_ID = 42;
 const PULL_REQUEST_ID = "PR_1";
 
 const FILES_IN_A_COMPARISON = 300;
@@ -37,6 +38,8 @@ export interface World {
   permissions: object;
   policy: string | undefined;
   proposedPolicy: string | undefined;
+  title: string;
+  body: string;
   state: "open" | "closed";
   draft: boolean;
   openedBy: string | null;
@@ -89,6 +92,8 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     permissions: { contents: "read", checks: "write", statuses: "read" },
     policy: undefined,
     proposedPolicy: undefined,
+    title: "Fix refunds",
+    body: "Caps them at the charge",
     state: "open",
     draft: false,
     openedBy: "dev",
@@ -136,17 +141,29 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
       const now = yield* Clock.currentTimeMillis;
       if (!isAcceptedJwt(credential, now)) return emptyResponse(401);
       if (pathname === "/app") return Response.json({ slug: world.appSlug });
+      if (pathname !== `/app/installations/${INSTALLATION_ID}/access_tokens`) {
+        return emptyResponse(404);
+      }
 
-      return pathname === `/app/installations/${INSTALLATION_ID}/access_tokens`
-        ? Response.json(
-            {
-              token: TOKEN,
-              expires_at: new Date(now + 3_600_000).toISOString(),
-              permissions: world.permissions,
-            },
-            { status: 201 },
-          )
-        : emptyResponse(404);
+      const expires_at = new Date(now + 3_600_000).toISOString();
+      if (request.body._tag === "Empty") {
+        return Response.json(
+          { token: TOKEN, expires_at, permissions: world.permissions },
+          { status: 201 },
+        );
+      }
+
+      const limits: TokenLimits = jsonIn(request);
+      if (limits.repository_ids.some((id) => id !== REPOSITORY_ID)) return emptyResponse(422);
+
+      return Response.json(
+        {
+          token: READ_ONLY_TOKEN,
+          expires_at,
+          permissions: { ...limits.permissions, metadata: "read" },
+        },
+        { status: 201 },
+      );
     }
     if (credential !== TOKEN) return emptyResponse(401);
 
@@ -332,8 +349,14 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     });
   };
 
+  const answerAuthorClaims = () =>
+    Response.json({
+      data: { repository: { pullRequest: { title: world.title, body: world.body } } },
+    });
+
   const answerOf: Record<string, (variables: never) => Response> = {
     PullRequest: answerPullRequestQuery,
+    AuthorClaims: answerAuthorClaims,
     Comments: answerComments,
     AddComment: answerNewComment,
     UpdateComment: answerEditedComment,
@@ -379,6 +402,11 @@ export const makeCommentPayload = (changes: object = {}) => ({
   body: `@${APP_SLUG}`,
   ...changes,
 });
+
+interface TokenLimits {
+  readonly repository_ids: ReadonlyArray<number>;
+  readonly permissions: object;
+}
 
 interface OperationBody {
   readonly operationName: string;

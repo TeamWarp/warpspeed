@@ -39,7 +39,13 @@ const fetchCommits = Effect.fnUntraced(function* (
   url: string,
   { mergeBase, head }: Pick<Revision, "mergeBase" | "head">,
 ) {
-  yield* runGit(directory, ["init", "--quiet", "--bare", "--initial-branch=unused"]);
+  yield* runGit(directory, [
+    "init",
+    "--quiet",
+    "--bare",
+    "--initial-branch=unused",
+    `--object-format=${objectFormatOf(head)}`,
+  ]);
   yield* runGit(directory, ["remote", "add", "origin", url]);
   yield* runGit(
     directory,
@@ -60,6 +66,9 @@ const fetchCommits = Effect.fnUntraced(function* (
     { canDownload: true },
   );
 });
+
+/** Git won't fetch from a repository that uses the other one. */
+const objectFormatOf = (commit: string) => (commit.length === 64 ? "sha256" : "sha1");
 
 /** Git downloads any file it left out as soon as a diff needs it. */
 const downloadLargeChangedFiles = (directory: string) =>

@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
-import { openReviewSession } from "../../src/container/index.ts";
+import { openReviewSession } from "../../src/container/session.ts";
 import type { ReviewRepository } from "../../src/container/repository.ts";
 import { makeReviewTools } from "../../src/container/tools/index.ts";
 import type { ReviewReport } from "../../src/workflow/report.ts";

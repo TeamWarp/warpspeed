@@ -7,7 +7,7 @@ import {
 } from "@earendil-works/pi-ai";
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
-import { openReviewSession } from "../../src/container/index.ts";
+import { openReviewSession } from "../../src/container/session.ts";
 import { makeReviewTools } from "../../src/container/tools/index.ts";
 import { measureUsage } from "../../src/container/usage.ts";
 import { callTools, makeFakeModel, submit } from "../support/fake_model.ts";

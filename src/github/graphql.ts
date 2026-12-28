@@ -21,7 +21,14 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
 ) {
   const [owner, name = ""] = String.split(repository, "/");
   const client = yield* GraphQLClient.make(
-    GraphQLGroup.make(PullRequestQuery, AddReaction, CommentsQuery, AddComment, UpdateComment),
+    GraphQLGroup.make(
+      PullRequestQuery,
+      AuthorClaimsQuery,
+      AddReaction,
+      CommentsQuery,
+      AddComment,
+      UpdateComment,
+    ),
   ).pipe(
     Effect.provideServiceEffect(
       GraphQLProtocol.GraphQLProtocol,
@@ -41,6 +48,14 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
 
     return yield* toPullRequest(pages);
   });
+
+  const getAuthorClaims = Effect.fn("GitHub.getAuthorClaims")(function* (
+    pullRequestNumber: number,
+  ) {
+    const page = yield* client.AuthorClaims({ owner, name, number: pullRequestNumber });
+
+    return page.repository.pullRequest;
+  }, Effect.catch(failWithGitHubError));
 
   const addReaction = Effect.fn("GitHub.addReaction")(
     (commentId: string, reaction: Reaction) =>
@@ -105,7 +120,7 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
       Effect.catchIf(isNotFound, () => Effect.succeedNone),
     );
 
-  return { getPullRequest, addReaction, publishComment };
+  return { getPullRequest, getAuthorClaims, addReaction, publishComment };
 });
 
 export const hasPullRequestMoved = (before: Position, after: Position) =>
@@ -339,6 +354,22 @@ const PullRequestQuery = GraphQL.query("PullRequest", {
   }),
 });
 
+const AuthorClaims = Schema.Struct({ title: Schema.String, body: Schema.String });
+
+const AuthorClaimsQuery = GraphQL.query("AuthorClaims", {
+  document: `
+    query AuthorClaims($owner: String!, $name: String!, $number: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) { title body }
+      }
+    }
+  `,
+  variables: { owner: Schema.String, name: Schema.String, number: Schema.Int },
+  result: Schema.Struct({
+    repository: Schema.Struct({ pullRequest: AuthorClaims }),
+  }),
+});
+
 const Reaction = Schema.Literals([
   "CONFUSED",
   "EYES",
@@ -444,4 +475,5 @@ export type CheckRun = typeof CheckRun.Type;
 export type StatusContext = typeof StatusContext.Type;
 export type StatusCheck = typeof StatusCheck.Type;
 export type Reaction = typeof Reaction.Type;
+export type AuthorClaims = typeof AuthorClaims.Type;
 export type PullRequest = Effect.Success<ReturnType<typeof toPullRequest>>;

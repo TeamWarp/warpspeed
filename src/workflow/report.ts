@@ -58,8 +58,24 @@ export const ReviewReport = Schema.Struct({
   }),
 );
 
+export const ReviewUsage = Schema.Struct({
+  model: Schema.String,
+  durationMs: Schema.Number,
+  turns: Schema.Int,
+  gitCalls: Schema.Int,
+  submissions: Schema.Int,
+  inputTokens: Schema.Int,
+  outputTokens: Schema.Int,
+  cacheReadTokens: Schema.Int,
+  cacheWriteTokens: Schema.Int,
+  costUsd: Schema.Number,
+  changedFiles: Schema.Int,
+  changedFilesRead: Schema.Int,
+});
+
 export type Finding = typeof Finding.Type;
 export type ReviewReport = typeof ReviewReport.Type;
+export type ReviewUsage = typeof ReviewUsage.Type;
 
 /* Errors */
 
@@ -67,3 +83,13 @@ export class InvalidReviewReport extends Schema.TaggedError<InvalidReviewReport>
   "InvalidReviewReport",
   { message: Schema.String },
 ) {}
+
+/** The model has been paid for, so asking again would cost as much as another review. */
+export class UnfinishedReview extends Schema.TaggedError<UnfinishedReview>()("UnfinishedReview", {
+  reason: Schema.String,
+  usage: ReviewUsage,
+}) {
+  override get message() {
+    return `The review didn't finish: ${this.reason}`;
+  }
+}

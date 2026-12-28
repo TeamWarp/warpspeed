@@ -46,7 +46,12 @@ const AccessToken = Schema.Struct({
   }),
 });
 
-type AccessToken = typeof AccessToken.Type;
+const ReadOnlyToken = Schema.Struct({
+  ...AccessToken.fields,
+  permissions: Schema.Struct({ contents: Schema.Literal("read") }),
+});
+
+type ExpiringToken = Pick<typeof AccessToken.Type, "token" | "expires_at">;
 
 const AppDetails = Schema.Struct({ slug: Schema.NonEmptyString });
 
@@ -55,6 +60,10 @@ export class GitHubApp extends Context.Service<
   {
     getAppSlug(): Effect.Effect<string, GitHubError>;
     tokenFor(installationId: number): Effect.Effect<Redacted.Redacted<string>, GitHubError>;
+    readOnlyTokenFor(
+      installationId: number,
+      repositoryId: number,
+    ): Effect.Effect<Redacted.Redacted<string>, GitHubError>;
   }
 >()("warpspeed/github/GitHubApp") {
   static readonly layer = Layer.effect(
@@ -64,7 +73,7 @@ export class GitHubApp extends Context.Service<
       const privateKey = yield* Config.schema(PrivateKey, "GITHUB_APP_PRIVATE_KEY");
       const signature = yield* Signature.Signature;
       const http = yield* gitHubHttpClient;
-      const savedTokens = yield* Ref.make(HashMap.empty<number, AccessToken>());
+      const savedTokens = yield* Ref.make(HashMap.empty<string, ExpiringToken>());
 
       const requestAsApp = <S extends Schema.ConstraintDecoder<unknown>>(
         request: HttpClientRequest.HttpClientRequest,
@@ -92,25 +101,48 @@ export class GitHubApp extends Context.Service<
       });
 
       const requestToken = Effect.fn("GitHubApp.requestToken")((installationId: number) =>
-        requestAsApp(
-          HttpClientRequest.post(`/app/installations/${installationId}/access_tokens`),
-          AccessToken,
-        ),
+        requestAsApp(postAccessToken(installationId), AccessToken),
       );
 
-      const tokenFor = Effect.fn("GitHubApp.tokenFor")(function* (installationId: number) {
-        const saved = HashMap.get(yield* Ref.get(savedTokens), installationId);
+      const requestReadOnlyToken = Effect.fn("GitHubApp.requestReadOnlyToken")(
+        (installationId: number, repositoryId: number) =>
+          requestAsApp(
+            HttpClientRequest.bodyJsonUnsafe(postAccessToken(installationId), {
+              repository_ids: [repositoryId],
+              permissions: { contents: "read" },
+            }),
+            ReadOnlyToken,
+          ),
+      );
+
+      const reuseToken = Effect.fnUntraced(function* <E>(
+        key: string,
+        requestNewToken: Effect.Effect<ExpiringToken, E>,
+      ) {
+        const saved = HashMap.get(yield* Ref.get(savedTokens), key);
         if (Option.isSome(saved) && (yield* tokenOutlastsEvaluation(saved.value))) {
           return saved.value.token;
         }
 
-        const accessToken = yield* requestToken(installationId);
-        yield* Ref.update(savedTokens, HashMap.set(installationId, accessToken));
+        const newToken = yield* requestNewToken;
+        yield* Ref.update(savedTokens, HashMap.set(key, newToken));
 
-        return accessToken.token;
+        return newToken.token;
       });
 
-      return GitHubApp.of({ getAppSlug, tokenFor });
+      const tokenFor = Effect.fn("GitHubApp.tokenFor")((installationId: number) =>
+        reuseToken(`${installationId}`, requestToken(installationId)),
+      );
+
+      const readOnlyTokenFor = Effect.fn("GitHubApp.readOnlyTokenFor")(
+        (installationId: number, repositoryId: number) =>
+          reuseToken(
+            `${installationId}/${repositoryId}`,
+            requestReadOnlyToken(installationId, repositoryId),
+          ),
+      );
+
+      return GitHubApp.of({ getAppSlug, tokenFor, readOnlyTokenFor });
     }),
   ).pipe(Layer.provide(Signature.layerWebCrypto));
 }
@@ -132,7 +164,10 @@ export const AppSlugConfig = ConfigProvider.layerAdd(
 
 /* Helpers */
 
-const tokenOutlastsEvaluation = ({ expires_at }: AccessToken) =>
+const postAccessToken = (installationId: number) =>
+  HttpClientRequest.post(`/app/installations/${installationId}/access_tokens`);
+
+const tokenOutlastsEvaluation = ({ expires_at }: ExpiringToken) =>
   DateTime.isFuture(DateTime.subtract(expires_at, { minutes: 5 }));
 
 const signJwt = Effect.fnUntraced(function* (appId: string, key: Signature.PrivateKey) {

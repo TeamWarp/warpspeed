@@ -17,17 +17,19 @@ export const makeOrigin = Effect.fnUntraced(function* ({
   mergeBase,
   head,
   defaultBranch = mergeBase,
+  objectFormat = "sha1",
 }: {
   readonly mergeBase: Files;
   readonly head: Files;
   readonly defaultBranch?: Files;
+  readonly objectFormat?: "sha1" | "sha256";
 }) {
   const fs = yield* FileSystem;
   const directory = yield* fs.makeTempDirectoryScoped({ prefix: "origin-" });
   const git = (args: ReadonlyArray<string>, input = "") => runOriginGit(directory, args, input);
   const commitOf = (name: string) => String.trim(git(["rev-parse", name]));
 
-  git(["init", "--quiet", "--bare", "--initial-branch=trunk"]);
+  git(["init", "--quiet", "--bare", "--initial-branch=trunk", `--object-format=${objectFormat}`]);
   git(["config", "uploadpack.allowFilter", "true"]);
   git(
     ["fast-import", "--quiet"],

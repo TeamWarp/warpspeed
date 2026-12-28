@@ -18,7 +18,7 @@ Connect Cloudflare once. Running locally needs it too, because Alchemy keeps its
 bun alchemy profile edit --add Cloudflare
 ```
 
-To run locally:
+To run locally, start Docker first. Reviews run in a container, and Alchemy builds its image:
 
 ```bash
 bun run dev
@@ -36,7 +36,7 @@ To run the tests:
 bun test
 ```
 
-To deploy:
+To deploy, which also needs Docker:
 
 ```bash
 bun run deploy

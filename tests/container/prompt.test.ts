@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as String from "effect/String";
-import { type AuthorClaims, buildReviewPrompt } from "../../src/container/prompt.ts";
+import { buildReviewPrompt } from "../../src/container/prompt.ts";
+import type { AuthorClaims } from "../../src/github/client.ts";
 import { type Files, largeFile } from "../support/origin_repository.ts";
 import { prepareOffline, withGit } from "../support/review_repository.ts";
 

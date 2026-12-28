@@ -4,6 +4,7 @@ import * as HashSet from "effect/HashSet";
 import * as Order from "effect/Order";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
+import type { ReviewUsage } from "../workflow/report.ts";
 import type { PinnedRevision, ReviewRepository } from "./repository.ts";
 import { GetDiffInput, matchesRoots } from "./tools/git.ts";
 
@@ -21,6 +22,7 @@ export const measureUsage = (
   const changedPaths = listChangedPaths(repository);
 
   return {
+    model: session.model?.id ?? "unknown",
     durationMs,
     turns: assistantMessages,
     gitCalls: toolResults.length - submissions,
@@ -82,20 +84,5 @@ const byOffset = Order.mapInput(Order.Number, ({ input }: DiffPage) => input.off
 const DiffPage = Schema.Struct({ input: GetDiffInput, nextOffset: Schema.NullOr(Schema.Int) });
 const isDiffPage = Schema.is(DiffPage);
 
-export const ReviewUsage = Schema.Struct({
-  durationMs: Schema.Number,
-  turns: Schema.Int,
-  gitCalls: Schema.Int,
-  submissions: Schema.Int,
-  inputTokens: Schema.Int,
-  outputTokens: Schema.Int,
-  cacheReadTokens: Schema.Int,
-  cacheWriteTokens: Schema.Int,
-  costUsd: Schema.Number,
-  changedFiles: Schema.Int,
-  changedFilesRead: Schema.Int,
-});
-
-export type ReviewUsage = typeof ReviewUsage.Type;
 type DiffPage = typeof DiffPage.Type;
 type ToolResult = Extract<AgentSession["messages"][number], { readonly role: "toolResult" }>;

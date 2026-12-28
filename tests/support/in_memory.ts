@@ -145,7 +145,11 @@ export const inMemoryNamespace = <Shape, R1, R2>(
     const storage = makeStorage();
     const shape = Effect.runSync(
       Effect.flatten(make).pipe(
-        Effect.provideService(Cloudflare.DurableObjectState, { storage } as never),
+        Effect.provideService(Cloudflare.DurableObjectState, {
+          id: { toString: () => `id-of-${name}` },
+          exports: { default: ({ props }: { props: unknown }) => Effect.succeed({ props }) },
+          storage,
+        } as never),
         Effect.provideService(Callbacks, callbacksOf(name)),
         provideRuntime,
       ) as Effect.Effect<Shape>,

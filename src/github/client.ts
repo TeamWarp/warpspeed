@@ -8,6 +8,7 @@ import type * as Option from "effect/Option";
 import * as String from "effect/String";
 import { GitHubApp } from "./app.ts";
 import {
+  type AuthorClaims,
   type CommentRefused,
   makeGraphQlApi,
   type PullRequest,
@@ -27,6 +28,7 @@ import {
 export { hasPullRequestMoved, PullRequestMoved } from "./graphql.ts";
 export type {
   Account,
+  AuthorClaims,
   CheckRun,
   PullRequest,
   Reaction,
@@ -49,6 +51,7 @@ export class GitHub extends Context.Service<
     getPullRequest(
       pullRequestNumber: number,
     ): Effect.Effect<PullRequest, GitHubError | PullRequestMoved>;
+    getAuthorClaims(pullRequestNumber: number): Effect.Effect<AuthorClaims, GitHubError>;
     listChangedFiles(
       pullRequestNumber: number,
     ): Effect.Effect<ReadonlyArray<ChangedFile>, GitHubError>;

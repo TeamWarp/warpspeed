@@ -11,12 +11,14 @@ import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
-import { AppSlug } from "../github/app.ts";
+import { AppSlug, GitHubApp } from "../github/app.ts";
 import { decodeEvent, isHandledEvent, type WebhookEvent } from "../github/events.ts";
 import { PullRequestLive } from "../durable_objects/pull_request/index.ts";
 import { RepositoryLive } from "../durable_objects/repository/index.ts";
+import { ReviewRunnerLive } from "../durable_objects/review_runner/index.ts";
 import { TelemetryLive } from "../telemetry.ts";
 import { ReviewWorkflowLive } from "../workflow/steps.ts";
+import { makeEgress } from "./egress.ts";
 import { makeRouteEvent } from "./route_event.ts";
 
 export default class Api extends Cloudflare.Worker<Api>()(
@@ -29,10 +31,15 @@ export default class Api extends Cloudflare.Worker<Api>()(
     const secret = yield* Config.Redacted("GITHUB_WEBHOOK_SECRET");
     const appSlug = yield* Config.NonEmptyString("GITHUB_APP_SLUG");
     const routeEvent = yield* makeRouteEvent;
+    const answerContainer = yield* makeEgress;
+    const context = yield* Cloudflare.WorkerExecutionContext;
 
     return {
       fetch: Effect.gen(function* () {
         const request = yield* HttpServerRequest;
+        const props = yield* context.props;
+        if (!Record.isEmptyRecord(props)) return yield* answerContainer(props, request);
+
         yield* requireWebhookRoute(request);
 
         const body = yield* readSignedBody(request, secret);
@@ -50,7 +57,15 @@ export default class Api extends Cloudflare.Worker<Api>()(
   }).pipe(
     Effect.provide(
       ReviewWorkflowLive.pipe(
-        Layer.provideMerge(Layer.mergeAll(PullRequestLive, RepositoryLive, TelemetryLive)),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            PullRequestLive,
+            RepositoryLive,
+            ReviewRunnerLive,
+            Layer.orDie(GitHubApp.layer),
+            TelemetryLive,
+          ),
+        ),
         Layer.provideMerge(Cloudflare.Workflows.NativeEngine),
       ),
     ),

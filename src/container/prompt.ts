@@ -2,6 +2,7 @@ import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as String from "effect/String";
+import type { AuthorClaims } from "../github/client.ts";
 import { runGit } from "./git.ts";
 import type { ReviewRepository, TrackedFile } from "./repository.ts";
 
@@ -52,11 +53,6 @@ const describeRules = (rules: ReadonlyArray<RulesFile>) => {
 };
 
 /* Types */
-
-export interface AuthorClaims {
-  readonly title: string;
-  readonly body: string;
-}
 
 interface RulesFile {
   readonly path: string;
