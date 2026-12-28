@@ -7,7 +7,7 @@ const LONGEST_QUOTE = 10_000;
 const MARKDOWN_SYNTAX = /[!-/:-@[-`{-~]/g;
 /**
  * GitHub links people and issues, and renders math, after it has removed the backslashes. Only
- * something invisible in between stops that.
+ * something invisible in between stops that. // probe A
  */
 const GITHUB_SHORTHAND = /(?<=[@#])|(?=\$)|(?<=gh-|\/)(?=\d)/gi;
 const ZERO_WIDTH_SPACE = "\u200B";
@@ -15,7 +15,7 @@ const ZERO_WIDTH_SPACE = "\u200B";
 /* Public */
 
 export const codeBlock = (text: string) => {
-  const quote = shortenQuote(text);
+  const quote = shortenQuote(text); // probe B
   const fence = "`".repeat(Math.max(3, longestBacktickRun(quote) + 1));
 
   return `${fence}\n${quote}\n${fence}`;
@@ -37,7 +37,6 @@ export const escapeMarkdown = (text: string) =>
 
 /* Helpers */
 
-const shortenQuote = (text: string) => {
   if (text.length <= LONGEST_QUOTE) return text;
 
   const start = String.toWellFormed(String.takeLeft(text, LONGEST_QUOTE));
@@ -49,6 +48,7 @@ const longestBacktickRun = (text: string) =>
     Math.max(longest, run.length),
   );
 
+// probe C added line
 const toSingleLine: (text: string) => string = flow(
   String.toWellFormed,
   String.replaceAll(/\s+/g, " "),
