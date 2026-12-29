@@ -18,19 +18,10 @@ import { INSTALLATION_ID, makeFakeGitHub, REPOSITORY, type World } from "./fake_
 
 export const REPOSITORY_ID = 42;
 
-export type ReviewerAnswer = Effect.Effect<ReviewReport, UnfinishedReview | ReviewStopped>;
-
-type AnswerToRequest = Deferred.Deferred<ReviewReport, UnfinishedReview | ReviewStopped>;
-
 export const makeWorld = Effect.fnUntraced(function* (changes: Partial<World> = {}) {
   const github = makeFakeGitHub(changes);
   const engine = makeInMemoryWorkflowEngine();
   const answers = new Map<string, AnswerToRequest>();
-  const answerTo = ({ reviewId }: ReviewRequest) => {
-    const answer: AnswerToRequest = answers.get(reviewId) ?? Deferred.makeUnsafe();
-    answers.set(reviewId, answer);
-    return answer;
-  };
   const destroyedContainers: Array<ReviewRequest> = [];
   let refusesToDestroy = false;
   const fakeReviewer = Layer.succeed(
@@ -59,14 +50,11 @@ export const makeWorld = Effect.fnUntraced(function* (changes: Partial<World> = 
     Layer.provide(Layer.succeedContext(Context.merge(services, durableObjects))),
     Layer.build,
   );
+
+  /* Public */
+
   const startedReviews = () => engine.startedPayloads() as ReadonlyArray<ReviewRequest>;
   const stoppedReviews = () => engine.stoppedPayloads() as ReadonlyArray<ReviewRequest>;
-  const latestReviewOf = (commit: string) => {
-    const request = startedReviews().findLast(({ revision }) => revision.head === commit);
-    if (!request) throw new Error(`No review of ${commit} has started`);
-
-    return request;
-  };
   const waitForReview = (commit: string) =>
     ReviewWorkflow.execute(latestReviewOf(commit)).pipe(Effect.provideContext(services));
   const finishReview = (commit: string, answer: ReviewerAnswer) =>
@@ -94,6 +82,21 @@ export const makeWorld = Effect.fnUntraced(function* (changes: Partial<World> = 
     return yield* routeEvent(event);
   }, provideRuntime);
 
+  /* Private */
+
+  const answerTo = ({ reviewId }: ReviewRequest) => {
+    const answer: AnswerToRequest = answers.get(reviewId) ?? Deferred.makeUnsafe();
+    answers.set(reviewId, answer);
+    return answer;
+  };
+
+  const latestReviewOf = (commit: string) => {
+    const request = startedReviews().findLast(({ revision }) => revision.head === commit);
+    if (!request) throw new Error(`No review of ${commit} has started`);
+
+    return request;
+  };
+
   return {
     github,
     pullRequests,
@@ -109,3 +112,9 @@ export const makeWorld = Effect.fnUntraced(function* (changes: Partial<World> = 
     sendWebhook,
   };
 });
+
+/* Types */
+
+export type ReviewerAnswer = Effect.Effect<ReviewReport, UnfinishedReview | ReviewStopped>;
+
+type AnswerToRequest = Deferred.Deferred<ReviewReport, UnfinishedReview | ReviewStopped>;

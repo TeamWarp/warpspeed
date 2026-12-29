@@ -21,28 +21,7 @@ import { gatherFacts } from "./gather_facts.ts";
 import type { History } from "./history.ts";
 import { parsePolicyFile, reviewProposedPolicy } from "./policy_file.ts";
 
-export interface EvaluatedPullRequest {
-  readonly evaluation: Option.Option<Evaluation>;
-  readonly withdrawal: Option.Option<Withdrawal>;
-}
-
-export interface Evaluation {
-  readonly head: string;
-  readonly description: Description;
-  readonly outcome: Option.Option<Outcome>;
-}
-
-export interface Outcome extends DecisionContext {
-  readonly pullRequest: PullRequest;
-  readonly isReviewAllowed: boolean;
-  readonly needsReview: boolean;
-  readonly isReadyForReview: boolean;
-}
-
-export interface Withdrawal {
-  readonly approvals: Array.NonEmptyReadonlyArray<Review>;
-  readonly reason: string;
-}
+/* Public */
 
 export const evaluatePullRequest = Effect.fn("evaluatePullRequest")(function* (
   pullRequestNumber: number,
@@ -157,3 +136,28 @@ const toUnusablePolicy = (head: string, description: Description): EvaluatedPull
 const NOTHING_TO_WAIT_FOR: Ci = { failed: [], waiting: [] };
 
 const changesPolicy = ({ files }: Facts) => Array.some(files, ({ path }) => path === POLICY_PATH);
+
+/* Types */
+
+export interface EvaluatedPullRequest {
+  readonly evaluation: Option.Option<Evaluation>;
+  readonly withdrawal: Option.Option<Withdrawal>;
+}
+
+export interface Evaluation {
+  readonly head: string;
+  readonly description: Description;
+  readonly outcome: Option.Option<Outcome>;
+}
+
+export interface Outcome extends DecisionContext {
+  readonly pullRequest: PullRequest;
+  readonly isReviewAllowed: boolean;
+  readonly needsReview: boolean;
+  readonly isReadyForReview: boolean;
+}
+
+export interface Withdrawal {
+  readonly approvals: Array.NonEmptyReadonlyArray<Review>;
+  readonly reason: string;
+}

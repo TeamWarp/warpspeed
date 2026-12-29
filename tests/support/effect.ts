@@ -4,9 +4,7 @@ import * as Logger from "effect/Logger";
 import type * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 
-type EffectBody<Args extends Array<unknown>> = (
-  ...args: Args
-) => Effect.fn.Return<void, unknown, Scope.Scope>;
+/* Public */
 
 export const effect =
   <Args extends Array<unknown>>(body: EffectBody<Args>) =>
@@ -41,3 +39,9 @@ export const logsDuring = Effect.fnUntraced(function* (run: Effect.Effect<unknow
 
   return logs;
 });
+
+/* Types */
+
+type EffectBody<Args extends Array<unknown>> = (
+  ...args: Args
+) => Effect.fn.Return<void, unknown, Scope.Scope>;

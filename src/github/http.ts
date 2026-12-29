@@ -10,6 +10,23 @@ import * as Schema from "effect/Schema";
 import * as String from "effect/String";
 import { findRateLimitWait } from "./rate_limit.ts";
 
+/* Public */
+
+/** GitHub can do the work and still answer with an error, so repeating can do the work twice. */
+export const IsSafeToRepeat = Context.Reference<boolean>("warpspeed/github/IsSafeToRepeat", {
+  defaultValue: () => true,
+});
+
+export const failWithGitHubError = Effect.fnUntraced(function* (cause: Error) {
+  const { message } = cause;
+  const rateLimitWait = yield* findRateLimitWait(cause);
+  if (Option.isNone(rateLimitWait)) return yield* new GitHubRequestError({ message, cause });
+
+  return yield* new GitHubRateLimitError({ message, cause, wait: rateLimitWait.value });
+});
+
+/* Helpers */
+
 const addGitHubUrlAndHeaders = flow(
   HttpClientRequest.prependUrl("https://api.github.com"),
   HttpClientRequest.setHeaders({
@@ -20,11 +37,6 @@ const addGitHubUrlAndHeaders = flow(
 
 const isTooManyRequests = (result: unknown) =>
   Predicate.hasProperty(result, "status") && result.status === 429;
-
-/** GitHub can do the work and still answer with an error, so repeating can do the work twice. */
-export const IsSafeToRepeat = Context.Reference<boolean>("warpspeed/github/IsSafeToRepeat", {
-  defaultValue: () => true,
-});
 
 const retryUnlessRateLimited = Schedule.exponential("200 millis").pipe(
   Schedule.while(({ input }) =>
@@ -37,14 +49,9 @@ const traceRateLimitHeaders = Effect.provideService(
   String.startsWith("x-ratelimit-"),
 );
 
-export const gitHubHttpClient = Effect.map(
-  HttpClient.HttpClient,
-  flow(
-    HttpClient.mapRequest(addGitHubUrlAndHeaders),
-    HttpClient.retryTransient({ schedule: retryUnlessRateLimited, times: 3 }),
-    HttpClient.transformResponse(traceRateLimitHeaders),
-  ),
-);
+/* Types */
+
+export type GitHubError = GitHubRequestError | GitHubRateLimitError;
 
 /* Errors */
 
@@ -58,14 +65,13 @@ export class GitHubRateLimitError extends Schema.TaggedError<GitHubRateLimitErro
   { message: Schema.String, cause: Schema.Defect(), wait: Schema.Duration },
 ) {}
 
-export const failWithGitHubError = Effect.fnUntraced(function* (cause: Error) {
-  const { message } = cause;
-  const rateLimitWait = yield* findRateLimitWait(cause);
-  if (Option.isNone(rateLimitWait)) return yield* new GitHubRequestError({ message, cause });
+/* Logistics */
 
-  return yield* new GitHubRateLimitError({ message, cause, wait: rateLimitWait.value });
-});
-
-/* Types */
-
-export type GitHubError = GitHubRequestError | GitHubRateLimitError;
+export const gitHubHttpClient = Effect.map(
+  HttpClient.HttpClient,
+  flow(
+    HttpClient.mapRequest(addGitHubUrlAndHeaders),
+    HttpClient.retryTransient({ schedule: retryUnlessRateLimited, times: 3 }),
+    HttpClient.transformResponse(traceRateLimitHeaders),
+  ),
+);

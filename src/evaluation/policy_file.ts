@@ -5,10 +5,7 @@ import * as Option from "effect/Option";
 import { GitHub, type PullRequest } from "../github/client.ts";
 import { parsePolicy, type Policy, POLICY_PATH } from "../policy/schema.ts";
 
-export interface Proposal {
-  readonly isBroken: boolean;
-  readonly message: string;
-}
+/* Public */
 
 export const parsePolicyFile = (file: Option.Option<string>) =>
   Effect.transposeOption(Option.map(file, parsePolicy));
@@ -73,3 +70,10 @@ const unusedPatterns = ({ rules, review_policy }: Policy, files: ReadonlyArray<s
     return !Array.some(files, (path) => Glob.match(glob, path));
   });
 };
+
+/* Types */
+
+export interface Proposal {
+  readonly isBroken: boolean;
+  readonly message: string;
+}

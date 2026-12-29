@@ -30,26 +30,9 @@ import {
   type Team,
 } from "./rest.ts";
 
-export { findOurApprovals, hasPullRequestMoved, PullRequestMoved } from "./graphql.ts";
-export type {
-  Account,
-  AuthorClaims,
-  CheckRun,
-  DiffPosition,
-  LineComment,
-  PullRequest,
-  Reaction,
-  Review,
-  ReviewThread,
-  StatusCheck,
-  StatusContext,
-} from "./graphql.ts";
-export type { ChangedFile, Check, Commit, PublishedCheck } from "./rest.ts";
+/* Public */
 
-export interface RepositoryAccess {
-  readonly installationId: number;
-  readonly repository: string;
-}
+export { findOurApprovals, hasPullRequestMoved, PullRequestMoved } from "./graphql.ts";
 
 export class GitHub extends Context.Service<
   GitHub,
@@ -137,3 +120,25 @@ export class GitHub extends Context.Service<
 
 const checkNameFor = (repository: string) =>
   `${Array.lastNonEmpty(String.split(repository, "/"))} approvals`;
+
+/* Types */
+
+export type {
+  Account,
+  AuthorClaims,
+  CheckRun,
+  DiffPosition,
+  LineComment,
+  PullRequest,
+  Reaction,
+  Review,
+  ReviewThread,
+  StatusCheck,
+  StatusContext,
+} from "./graphql.ts";
+export type { ChangedFile, Check, Commit, PublishedCheck } from "./rest.ts";
+
+export interface RepositoryAccess {
+  readonly installationId: number;
+  readonly repository: string;
+}

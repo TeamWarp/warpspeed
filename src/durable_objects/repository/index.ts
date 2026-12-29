@@ -9,7 +9,8 @@ export const makeRepository = Effect.gen(function* () {
   return Effect.gen(function* () {
     yield* store.createTable;
 
-    /* Store Wrappers */
+    /* Public */
+
     const recordHead = Effect.fn("Repository.recordHead")(store.recordHead);
     const findPullRequests = Effect.fn("Repository.findPullRequests")(store.findPullRequests);
 

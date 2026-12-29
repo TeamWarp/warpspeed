@@ -14,6 +14,8 @@ import {
   type TrackedFile,
 } from "../repository.ts";
 
+/* Public */
+
 export const makeGitTools = (repository: ReviewRepository) => ({
   readFile: makeGitTool({
     description: `Read a tracked text file with line numbers. offset is 1-based, limit in lines. ${ABOUT_PATHS} ${ABOUT_REVISIONS} ${ABOUT_PAGES}`,
@@ -36,6 +38,14 @@ export const makeGitTools = (repository: ReviewRepository) => ({
     listLines: (input) => diffBaseToHead(repository, input),
   }),
 });
+
+export const matchesRoots = (requestedRoots: ReadonlyArray<string> = []) => {
+  const roots = Array.map(requestedRoots, normalizeRoot);
+  const isWholeRepository = Array.isReadonlyArrayEmpty(roots) || Array.contains(roots, ".");
+
+  return (path: string) =>
+    isWholeRepository || Array.some(roots, (root) => isAtOrInside(path, root));
+};
 
 /* Tools */
 
@@ -200,14 +210,6 @@ const requireRoots = Effect.fnUntraced(function* (
 
   return Array.contains(roots, ".") ? [] : roots;
 });
-
-export const matchesRoots = (requestedRoots: ReadonlyArray<string> = []) => {
-  const roots = Array.map(requestedRoots, normalizeRoot);
-  const isWholeRepository = Array.isReadonlyArrayEmpty(roots) || Array.contains(roots, ".");
-
-  return (path: string) =>
-    isWholeRepository || Array.some(roots, (root) => isAtOrInside(path, root));
-};
 
 const normalizeRoot = String.replace(/^\.\/(?=.)|\/$/g, "");
 

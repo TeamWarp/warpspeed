@@ -9,95 +9,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { WorkflowEngine } from "effect/workflow";
 
-const makeStorage = () => {
-  const database = new Database(":memory:");
-  const entries = new Map<string, unknown>();
-  let transactionFiber: number | undefined;
-
-  /** Alchemy only lets the fiber that started a transaction use the storage during it. */
-  const useStorage = <A>(use: () => A) =>
-    Effect.withFiber<A>(({ id }) =>
-      transactionFiber === undefined || transactionFiber === id
-        ? Effect.sync(use)
-        : Effect.die(new Error("A storage transaction cannot be used by another fiber")),
-    );
-  const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.withFiber<A, E, R>(({ id }) => {
-      const outerFiber = transactionFiber;
-      transactionFiber = id;
-      return Effect.ensuring(
-        effect,
-        Effect.sync(() => {
-          transactionFiber = outerFiber;
-        }),
-      );
-    });
-
-  return {
-    entries,
-    get: (key: string) => useStorage(() => entries.get(key)),
-    put: (key: string, value: unknown) =>
-      useStorage(() => void entries.set(key, structuredClone(value))),
-    delete: (key: string) => useStorage(() => entries.delete(key)),
-    list: ({ prefix }: { prefix: string }) =>
-      useStorage(() => new Map([...entries].filter(([key]) => key.startsWith(prefix)).sort())),
-    transaction,
-    sql: {
-      exec: (query: string, ...bindings: ReadonlyArray<SQLQueryBindings>) =>
-        Effect.sync(() => {
-          const rows = database.prepare(query).all(...bindings);
-          return { toArray: () => Effect.succeed(rows) };
-        }),
-    },
-  };
-};
-
-const isJson = Schema.is(Schema.Json);
-
-interface Job {
-  readonly callback: string;
-  readonly run: Effect.Effect<unknown>;
-  readonly scheduledAt: number;
-}
-
-interface ScheduleOptions {
-  readonly at?: number;
-  readonly after?: Duration.Input;
-  readonly payload: unknown;
-}
-
-const makeScheduler = () => {
-  const jobs = new Map<string, Job>();
-  const callbacksOf = (object: string) =>
-    Callbacks.of({
-      make: ((name: string, handler: (payload: unknown) => Effect.Effect<unknown>) =>
-        Effect.succeed({
-          schedule: (id: string, { at, after = 0, payload }: ScheduleOptions) =>
-            Effect.map(Clock.currentTimeMillis, (now) => {
-              if (!isJson(payload)) throw new Error("Alarm payload must be a JSON value");
-              jobs.set(`${object}:${name}:${id}`, {
-                callback: name,
-                run: handler(payload),
-                scheduledAt: at ?? now + Duration.toMillis(after),
-              });
-            }),
-          getStatus: (id: string) => Effect.sync(() => jobs.get(`${object}:${name}:${id}`)),
-        })) as never,
-    });
-
-  const jobsOf = (callback: string) => [...jobs].filter(([, job]) => job.callback === callback);
-  const runJobsOf = (callback: string) =>
-    Effect.suspend(() =>
-      Effect.forEach(jobsOf(callback), ([id, job]) =>
-        Effect.andThen(
-          job.run,
-          Effect.sync(() => jobs.get(id) === job && jobs.delete(id)),
-        ),
-      ),
-    );
-
-  return { callbacksOf, jobsOf, runJobsOf };
-};
+/* Public */
 
 export const provideRuntime = Effect.provideService(RuntimeContext, {} as never);
 
@@ -179,3 +91,97 @@ export const inMemoryNamespace = <Shape, R1, R2>(
     runFindingComments: runJobsOf("finding-comments"),
   };
 };
+
+/* Helpers */
+
+const makeStorage = () => {
+  const database = new Database(":memory:");
+  const entries = new Map<string, unknown>();
+  let transactionFiber: number | undefined;
+
+  /** Alchemy only lets the fiber that started a transaction use the storage during it. */
+  const useStorage = <A>(use: () => A) =>
+    Effect.withFiber<A>(({ id }) =>
+      transactionFiber === undefined || transactionFiber === id
+        ? Effect.sync(use)
+        : Effect.die(new Error("A storage transaction cannot be used by another fiber")),
+    );
+  const transaction = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    Effect.withFiber<A, E, R>(({ id }) => {
+      const outerFiber = transactionFiber;
+      transactionFiber = id;
+      return Effect.ensuring(
+        effect,
+        Effect.sync(() => {
+          transactionFiber = outerFiber;
+        }),
+      );
+    });
+
+  return {
+    entries,
+    get: (key: string) => useStorage(() => entries.get(key)),
+    put: (key: string, value: unknown) =>
+      useStorage(() => void entries.set(key, structuredClone(value))),
+    delete: (key: string) => useStorage(() => entries.delete(key)),
+    list: ({ prefix }: { prefix: string }) =>
+      useStorage(() => new Map([...entries].filter(([key]) => key.startsWith(prefix)).sort())),
+    transaction,
+    sql: {
+      exec: (query: string, ...bindings: ReadonlyArray<SQLQueryBindings>) =>
+        Effect.sync(() => {
+          const rows = database.prepare(query).all(...bindings);
+          return { toArray: () => Effect.succeed(rows) };
+        }),
+    },
+  };
+};
+
+const isJson = Schema.is(Schema.Json);
+
+const makeScheduler = () => {
+  const jobs = new Map<string, Job>();
+  const callbacksOf = (object: string) =>
+    Callbacks.of({
+      make: ((name: string, handler: (payload: unknown) => Effect.Effect<unknown>) =>
+        Effect.succeed({
+          schedule: (id: string, { at, after = 0, payload }: ScheduleOptions) =>
+            Effect.map(Clock.currentTimeMillis, (now) => {
+              if (!isJson(payload)) throw new Error("Alarm payload must be a JSON value");
+              jobs.set(`${object}:${name}:${id}`, {
+                callback: name,
+                run: handler(payload),
+                scheduledAt: at ?? now + Duration.toMillis(after),
+              });
+            }),
+          getStatus: (id: string) => Effect.sync(() => jobs.get(`${object}:${name}:${id}`)),
+        })) as never,
+    });
+
+  const jobsOf = (callback: string) => [...jobs].filter(([, job]) => job.callback === callback);
+  const runJobsOf = (callback: string) =>
+    Effect.suspend(() =>
+      Effect.forEach(jobsOf(callback), ([id, job]) =>
+        Effect.andThen(
+          job.run,
+          Effect.sync(() => jobs.get(id) === job && jobs.delete(id)),
+        ),
+      ),
+    );
+
+  return { callbacksOf, jobsOf, runJobsOf };
+};
+
+/* Types */
+
+interface Job {
+  readonly callback: string;
+  readonly run: Effect.Effect<unknown>;
+  readonly scheduledAt: number;
+}
+
+interface ScheduleOptions {
+  readonly at?: number;
+  readonly after?: Duration.Input;
+  readonly payload: unknown;
+}

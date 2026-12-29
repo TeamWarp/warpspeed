@@ -28,6 +28,8 @@ const UNCOVERED_FILES_RULE: Rule = {
   dismiss_stale: { people: false, app: true },
 };
 
+/* Public */
+
 export const decideApproval = Effect.fn("decideApproval")(function* (
   policy: Policy,
   facts: Facts,
@@ -67,6 +69,9 @@ export const qualifiesForAutomaticReview = (
 
 export const findAppApproval = ({ approvals }: Facts) =>
   Array.findFirst(approvals, ({ isOurs }) => isOurs);
+
+export const reviewsOfRevision = ({ reviews, revision }: Facts) =>
+  Array.filter(reviews, (review) => Equal.equals(review.revision, revision));
 
 /* Helpers */
 
@@ -218,9 +223,6 @@ const hasReviewThat = (outcome: Review["outcome"], facts: Facts) =>
 const isRevisionReviewed = (facts: Facts) =>
   Array.isReadonlyArrayNonEmpty(reviewsOfRevision(facts));
 
-export const reviewsOfRevision = ({ reviews, revision }: Facts) =>
-  Array.filter(reviews, (review) => Equal.equals(review.revision, revision));
-
 const hasReviewVerdict = ({ reviews }: Facts) =>
   Array.some(reviews, ({ outcome }) => outcome !== "errored");
 
@@ -330,6 +332,8 @@ export const Decision = Schema.Struct({
   ]),
   requirements: Schema.Array(Requirement),
 });
+
+/* Types */
 
 export type Revision = typeof Revision.Type;
 export type ChangedFile = typeof ChangedFile.Type;

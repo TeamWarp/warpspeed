@@ -23,28 +23,7 @@ import type { ReportedReview } from "./history.ts";
 import { codeBlock } from "./markdown.ts";
 import type { Proposal } from "./policy_file.ts";
 
-export interface Description {
-  readonly state: "pending" | "success" | "neutral" | "action_required";
-  readonly title: string;
-  readonly summary: string;
-}
-
-export interface DecisionContext {
-  readonly mode: Policy["mode"];
-  readonly facts: Facts;
-  readonly decision: Decision;
-  readonly proposal: Option.Option<Proposal>;
-  readonly ci: Option.Option<Ci>;
-  readonly reportedReviews: ReadonlyArray<ReportedReview>;
-  readonly refusals: ReadonlyArray<Refusal>;
-}
-
-export interface Refusal {
-  readonly action: "approve" | "dismiss";
-  readonly reason: string;
-}
-
-type TitleAndState = Pick<Description, "title" | "state">;
+/* Public */
 
 export const describeDecision = (evaluated: DecisionContext): Description => {
   const context = evaluated.mode === "observe" ? assumeSubmitted(evaluated) : evaluated;
@@ -299,3 +278,28 @@ const requirementRow = ({ rule, from, needed, approvedBy, status }: Requirement)
 };
 
 const tableCell = String.replaceAll("|", "\\|");
+
+/* Types */
+
+export interface Description {
+  readonly state: "pending" | "success" | "neutral" | "action_required";
+  readonly title: string;
+  readonly summary: string;
+}
+
+export interface DecisionContext {
+  readonly mode: Policy["mode"];
+  readonly facts: Facts;
+  readonly decision: Decision;
+  readonly proposal: Option.Option<Proposal>;
+  readonly ci: Option.Option<Ci>;
+  readonly reportedReviews: ReadonlyArray<ReportedReview>;
+  readonly refusals: ReadonlyArray<Refusal>;
+}
+
+export interface Refusal {
+  readonly action: "approve" | "dismiss";
+  readonly reason: string;
+}
+
+type TitleAndState = Pick<Description, "title" | "state">;

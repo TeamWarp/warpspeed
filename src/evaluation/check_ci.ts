@@ -9,19 +9,11 @@ import {
   type StatusContext,
 } from "../github/client.ts";
 import type { Policy } from "../policy/schema.ts";
-interface ReportedCheck {
-  readonly name: string;
-  readonly progress: Progress;
-}
 
-export interface Ci {
-  readonly failed: ReadonlyArray<string>;
-  readonly waiting: ReadonlyArray<string>;
-}
-
-type Progress = "passed" | "waiting" | "failed";
 const PASSING_CONCLUSIONS = ["SUCCESS", "NEUTRAL", "SKIPPED"];
 const UNFINISHED_STATES = ["PENDING", "EXPECTED"];
+
+/* Public */
 
 export const checkCi = Effect.fn("checkCi")(function* (
   policy: Policy,
@@ -80,3 +72,17 @@ const progressOfCheck = (name: string, reported: ReadonlyArray<ReportedCheck>): 
     Array.every(matching, ({ progress }) => progress === "passed");
   return isPassed ? "passed" : "waiting";
 };
+
+/* Types */
+
+export interface Ci {
+  readonly failed: ReadonlyArray<string>;
+  readonly waiting: ReadonlyArray<string>;
+}
+
+interface ReportedCheck {
+  readonly name: string;
+  readonly progress: Progress;
+}
+
+type Progress = "passed" | "waiting" | "failed";

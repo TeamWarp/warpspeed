@@ -14,13 +14,6 @@ import { failWithGitHubError } from "./http.ts";
 const PAGE_SIZE = 100;
 const WRITE_PERMISSIONS = ["admin", "write"];
 
-export interface PublishedCheck {
-  readonly id: number;
-  readonly check: Check;
-}
-
-export type Team = `${string}/${string}`;
-
 export const makeRestApi = (http: HttpClient.HttpClient, repository: string, checkName: string) => {
   const repo = `/repos/${repository}`;
 
@@ -222,6 +215,15 @@ export const Check = Schema.Struct({
   title: Schema.String,
   summary: Schema.String,
 });
+
+/* Types */
+
+export interface PublishedCheck {
+  readonly id: number;
+  readonly check: Check;
+}
+
+export type Team = `${string}/${string}`;
 
 export type ChangedFile = typeof ChangedFile.Type;
 export type Commit = (typeof Comparison.Type)["commits"][number];

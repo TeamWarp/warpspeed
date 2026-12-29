@@ -67,6 +67,27 @@ export const runReviewSession = Effect.fn("runReviewSession")(function* (
   );
 }, Effect.scoped);
 
+export class ReviewModel extends Context.Service<
+  ReviewModel,
+  {
+    registerWith(modelRuntime: ModelRuntime): Effect.Effect<Model<Api>>;
+  }
+>()("warpspeed/container/ReviewModel") {
+  static readonly layer = Layer.succeed(ReviewModel, {
+    registerWith: Effect.fnUntraced(function* (modelRuntime: ModelRuntime) {
+      const { provider, id } = REVIEW_MODEL;
+      modelRuntime.registerProvider(provider, { baseUrl: `http://${EGRESS_HOSTS.Model}` });
+      yield* Effect.promise(() => modelRuntime.setRuntimeApiKey(provider, MODEL_KEY_PLACEHOLDER));
+
+      return yield* Effect.fromNullishOr(modelRuntime.getModel(provider, id));
+    }, Effect.orDie),
+  });
+}
+
+/* Helpers */
+
+const TIME_LIMIT = "15 minutes";
+
 export const openReviewSession = Effect.fn("openReviewSession")(function* ({
   systemPrompt,
   tools,
@@ -102,27 +123,6 @@ export const openReviewSession = Effect.fn("openReviewSession")(function* ({
 
   return session;
 });
-
-export class ReviewModel extends Context.Service<
-  ReviewModel,
-  {
-    registerWith(modelRuntime: ModelRuntime): Effect.Effect<Model<Api>>;
-  }
->()("warpspeed/container/ReviewModel") {
-  static readonly layer = Layer.succeed(ReviewModel, {
-    registerWith: Effect.fnUntraced(function* (modelRuntime: ModelRuntime) {
-      const { provider, id } = REVIEW_MODEL;
-      modelRuntime.registerProvider(provider, { baseUrl: `http://${EGRESS_HOSTS.Model}` });
-      yield* Effect.promise(() => modelRuntime.setRuntimeApiKey(provider, MODEL_KEY_PLACEHOLDER));
-
-      return yield* Effect.fromNullishOr(modelRuntime.getModel(provider, id));
-    }, Effect.orDie),
-  });
-}
-
-/* Helpers */
-
-const TIME_LIMIT = "15 minutes";
 
 const promptUntilSettled = (session: AgentSession, prompt: string) =>
   Effect.tryPromise({

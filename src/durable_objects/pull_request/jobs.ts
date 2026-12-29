@@ -5,15 +5,7 @@ import * as Effect from "effect/Effect";
 import type { RepositoryAccess } from "../../github/client.ts";
 import { GitHubRateLimitError } from "../../github/http.ts";
 
-export interface Target extends RepositoryAccess {
-  readonly repositoryId: number;
-  readonly pullRequestNumber: number;
-  readonly queuedCommit: string | null;
-}
-
-export type JobScheduling = ReturnType<Alchemy.Callback<unknown>["schedule"]>;
-
-export type ScheduleGitHubJob = (target: Target, delay: Duration.Duration) => JobScheduling;
+/* Public */
 
 export const makeGitHubJob = Effect.fnUntraced(function* <E, R>({
   name,
@@ -74,3 +66,15 @@ const toTargetAttributes = ({ repository, pullRequestNumber }: Target) => ({
   "github.repository": repository,
   "github.pull_request": pullRequestNumber,
 });
+
+/* Types */
+
+export interface Target extends RepositoryAccess {
+  readonly repositoryId: number;
+  readonly pullRequestNumber: number;
+  readonly queuedCommit: string | null;
+}
+
+export type JobScheduling = ReturnType<Alchemy.Callback<unknown>["schedule"]>;
+
+export type ScheduleGitHubJob = (target: Target, delay: Duration.Duration) => JobScheduling;

@@ -7,6 +7,8 @@ import {
   type Verdict,
 } from "../../src/workflow/report.ts";
 
+/* Public */
+
 export const usage: ReviewUsage = {
   model: "claude-opus-5-6",
   durationMs: 240_000,

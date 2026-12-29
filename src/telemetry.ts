@@ -8,35 +8,23 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
+/* Helpers */
 
-const DatadogLive = Layer.unwrap(
-  Effect.gen(function* () {
-    const apiKey = yield* Config.option(Config.Redacted("DD_API_KEY"));
-    if (Option.isNone(apiKey)) return Layer.empty;
+const [parserPriority, parseNodeStackLine] = nodeStackLineParser();
 
-    const DATADOG_OTLP_URL = "https://cloudflare.integrations.otlp.datadoghq.com";
-    const headers = { "dd-api-key": apiKey.value };
+/**
+ * Sentry finds a source map by file name, but Cloudflare and local dev name the bundle's files
+ * differently. Effect also adds "(definition)" to some lines, which hides the name from the parser.
+ */
+export const bundledStackLineParser: StackLineParser = [
+  parserPriority,
+  (line) => {
+    const frame = parseNodeStackLine(line.replace(" (definition)", ""));
+    const bundledFile = frame?.filename?.match(/[^/]+\.js$/)?.[0];
 
-    return Alchemy.Telemetry.layerOtlp({
-      serviceName: "warpspeed",
-      traces: {
-        url: `${DATADOG_OTLP_URL}/v1/traces`,
-        headers: { ...headers, compute_stats: "true" },
-      },
-      logs: { url: `${DATADOG_OTLP_URL}/v1/logs`, headers },
-    });
-  }),
-);
-
-const SentryLive = Layer.unwrap(
-  Effect.gen(function* () {
-    const dsn = yield* Config.option(Config.Redacted("SENTRY_DSN"));
-    const release = yield* Config.option(Config.String("SENTRY_RELEASE"));
-    if (Option.isNone(dsn)) return Layer.empty;
-
-    return Alchemy.Telemetry.layer(sentryReporter(dsn.value, Option.getOrUndefined(release)));
-  }),
-);
+    return bundledFile ? { ...frame, filename: `app:///${bundledFile}`, in_app: true } : frame;
+  },
+];
 
 /** Built once per event, because a Worker can't finish one request's fetch from another request. */
 const sentryReporter = (dsn: Redacted.Redacted<string>, release: string | undefined) =>
@@ -85,20 +73,35 @@ const makeSentryClient = (dsn: string, environment: string, release: string | un
   return client;
 };
 
-const [parserPriority, parseNodeStackLine] = nodeStackLineParser();
+/* Logistics */
 
-/**
- * Sentry finds a source map by file name, but Cloudflare and local dev name the bundle's files
- * differently. Effect also adds "(definition)" to some lines, which hides the name from the parser.
- */
-export const bundledStackLineParser: StackLineParser = [
-  parserPriority,
-  (line) => {
-    const frame = parseNodeStackLine(line.replace(" (definition)", ""));
-    const bundledFile = frame?.filename?.match(/[^/]+\.js$/)?.[0];
+const DatadogLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const apiKey = yield* Config.option(Config.Redacted("DD_API_KEY"));
+    if (Option.isNone(apiKey)) return Layer.empty;
 
-    return bundledFile ? { ...frame, filename: `app:///${bundledFile}`, in_app: true } : frame;
-  },
-];
+    const DATADOG_OTLP_URL = "https://cloudflare.integrations.otlp.datadoghq.com";
+    const headers = { "dd-api-key": apiKey.value };
+
+    return Alchemy.Telemetry.layerOtlp({
+      serviceName: "warpspeed",
+      traces: {
+        url: `${DATADOG_OTLP_URL}/v1/traces`,
+        headers: { ...headers, compute_stats: "true" },
+      },
+      logs: { url: `${DATADOG_OTLP_URL}/v1/logs`, headers },
+    });
+  }),
+);
+
+const SentryLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const dsn = yield* Config.option(Config.Redacted("SENTRY_DSN"));
+    const release = yield* Config.option(Config.String("SENTRY_RELEASE"));
+    if (Option.isNone(dsn)) return Layer.empty;
+
+    return Alchemy.Telemetry.layer(sentryReporter(dsn.value, Option.getOrUndefined(release)));
+  }),
+);
 
 export const TelemetryLive = Layer.mergeAll(DatadogLive, SentryLive);

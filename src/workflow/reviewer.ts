@@ -6,6 +6,8 @@ import { ReviewRunner, type ReviewStopped } from "../durable_objects/review_runn
 import type { ReviewRequest } from "./index.ts";
 import type { ReviewReport, UnfinishedReview } from "./report.ts";
 
+/* Public */
+
 export class Reviewer extends Context.Service<
   Reviewer,
   {

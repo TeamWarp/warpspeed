@@ -9,12 +9,9 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as Number from "effect/Number";
 import * as Option from "effect/Option";
 
-interface Refusal {
-  readonly headers: Headers.Headers;
-  readonly explanation: string;
-}
-
 const REFUSAL_STATUSES = [403, 429];
+
+/* Public */
 
 /** https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit */
 export const findRateLimitWait = Effect.fnUntraced(function* (error: Error) {
@@ -72,3 +69,10 @@ const parseRateLimitReset = (headers: Headers.Headers) =>
         Headers.retryAfterDateTime(DateTime.makeUnsafe(epochSeconds * 1000)),
       )
     : Option.none();
+
+/* Types */
+
+interface Refusal {
+  readonly headers: Headers.Headers;
+  readonly explanation: string;
+}

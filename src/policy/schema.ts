@@ -8,7 +8,19 @@ import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as String from "effect/String";
 import * as Struct from "effect/Struct";
 
+/* Public */
+
 export const POLICY_PATH = "warpspeed.yml";
+
+export const parsePolicy = Effect.fn("parsePolicy")(
+  function* (text: string) {
+    const document = yield* Effect.fromResult(Yaml.parse(text));
+    return yield* decodePolicy(document);
+  },
+  Effect.mapError(({ message }) => new InvalidPolicy({ message })),
+);
+
+/* Helpers */
 
 const closesEveryGroup = (pattern: string) => {
   const syntax = String.replaceAll(pattern, /\\./g, "");
@@ -16,6 +28,11 @@ const closesEveryGroup = (pattern: string) => {
 
   return count("{") === count("}") && count("[") === count("]");
 };
+
+const haveUniqueNames = (rules: ReadonlyArray<Rule>) =>
+  Array.dedupe(Array.map(rules, Struct.get("name"))).length === rules.length;
+
+/* Schemas */
 
 const Pattern = Schema.NonEmptyString.check(
   Schema.makeFilter(closesEveryGroup, { message: 'Close every "{" and "["' }),
@@ -81,9 +98,6 @@ const Rule = Schema.Struct({
   dismiss_stale: StaleDismissalOrBoolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
 });
 
-const haveUniqueNames = (rules: ReadonlyArray<Rule>) =>
-  Array.dedupe(Array.map(rules, Struct.get("name"))).length === rules.length;
-
 const Policy = Schema.Struct({
   version: Schema.Literal(1),
   mode: Schema.Literals(["observe", "enforce"]),
@@ -101,11 +115,6 @@ const Policy = Schema.Struct({
   ),
 });
 
-export type Team = typeof Team.Type;
-export type Condition = typeof Condition.Type;
-export type Rule = typeof Rule.Type;
-export type Policy = typeof Policy.Type;
-
 export const isTeam = Schema.is(Team);
 
 const decodePolicy = Schema.decodeUnknownEffect(Policy, {
@@ -113,13 +122,12 @@ const decodePolicy = Schema.decodeUnknownEffect(Policy, {
   errors: "all",
 });
 
-export const parsePolicy = Effect.fn("parsePolicy")(
-  function* (text: string) {
-    const document = yield* Effect.fromResult(Yaml.parse(text));
-    return yield* decodePolicy(document);
-  },
-  Effect.mapError(({ message }) => new InvalidPolicy({ message })),
-);
+/* Types */
+
+export type Team = typeof Team.Type;
+export type Condition = typeof Condition.Type;
+export type Rule = typeof Rule.Type;
+export type Policy = typeof Policy.Type;
 
 /* Errors */
 

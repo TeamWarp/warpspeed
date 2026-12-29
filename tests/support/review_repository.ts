@@ -5,6 +5,8 @@ import { DIFF_OPTIONS, prepareRepository } from "../../src/container/repository.
 import { effect } from "./effect.ts";
 import { makeOrigin } from "./origin_repository.ts";
 
+/* Public */
+
 export const withGit = (
   body: () => Effect.fn.Return<void, unknown, Scope.Scope | BunServices.BunServices>,
 ) =>

@@ -6,6 +6,34 @@ import * as SchemaGetter from "effect/SchemaGetter";
 import { AppSlug } from "./app.ts";
 import { containsAppTag } from "./tag.ts";
 
+/* Public */
+
+export const queuedPullRequestNumber = ([, , , pullRequestNumber]: typeof QueueRef.Type) =>
+  pullRequestNumber;
+
+export const findAppTag = (event: WebhookEvent): AppTag | null =>
+  Match.value(event).pipe(
+    Match.discriminatorsExhaustive("name")({
+      issue_comment: ({ payload: { action, issue, comment } }) =>
+        action === "created" && issue.pull_request ? toAppTag(comment) : null,
+      pull_request_review_comment: ({ payload: { action, comment } }) =>
+        action === "created" ? toAppTag(comment) : null,
+      pull_request_review: ({ payload: { action, review } }) =>
+        action === "submitted" ? toAppTag(review) : null,
+      pull_request: () => null,
+      merge_group: () => null,
+      check_suite: () => null,
+      status: () => null,
+    }),
+  );
+
+/* Helpers */
+
+const toAppTag = ({ node_id, user, isAppTagged }: typeof Comment.Type): AppTag | null =>
+  isAppTagged && user?.type === "User" ? { commentId: node_id, author: user.login } : null;
+
+/* Schemas */
+
 const PullRequest = Schema.Struct({
   number: Schema.Int,
   updated_at: Schema.String,
@@ -93,39 +121,15 @@ const WebhookEvent = Schema.Union([
   }),
 ]);
 
-export type WebhookEvent = typeof WebhookEvent.Type;
-
 export const isHandledEvent = Schema.is(
   Schema.Literals(Array.map(WebhookEvent.members, ({ fields }) => fields.name.literal)),
 );
 
-export const queuedPullRequestNumber = ([, , , pullRequestNumber]: typeof QueueRef.Type) =>
-  pullRequestNumber;
-
-export const findAppTag = (event: WebhookEvent): AppTag | null =>
-  Match.value(event).pipe(
-    Match.discriminatorsExhaustive("name")({
-      issue_comment: ({ payload: { action, issue, comment } }) =>
-        action === "created" && issue.pull_request ? toAppTag(comment) : null,
-      pull_request_review_comment: ({ payload: { action, comment } }) =>
-        action === "created" ? toAppTag(comment) : null,
-      pull_request_review: ({ payload: { action, review } }) =>
-        action === "submitted" ? toAppTag(review) : null,
-      pull_request: () => null,
-      merge_group: () => null,
-      check_suite: () => null,
-      status: () => null,
-    }),
-  );
-
 export const decodeEvent = Schema.decodeUnknownEffect(WebhookEvent);
 
-/* Helpers */
-
-const toAppTag = ({ node_id, user, isAppTagged }: typeof Comment.Type): AppTag | null =>
-  isAppTagged && user?.type === "User" ? { commentId: node_id, author: user.login } : null;
-
 /* Types */
+
+export type WebhookEvent = typeof WebhookEvent.Type;
 
 export interface AppTag {
   readonly commentId: string;

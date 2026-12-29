@@ -204,13 +204,6 @@ export const findOurApprovals = ({ reviews }: Pick<PullRequest, "reviews">) =>
 
 /* Helpers */
 
-type PullRequestPage = GraphQL.Result<typeof PullRequestQuery>;
-
-type Cursors = Pick<
-  GraphQL.Variables<typeof PullRequestQuery>,
-  "reviewsAfter" | "checksAfter" | "rulesAfter"
->;
-
 const FIRST_PAGE: Cursors = { reviewsAfter: null, checksAfter: null, rulesAfter: null };
 
 /** GitHub returns no cursor with an empty page, so a finished list keeps the one it ended on. */
@@ -270,11 +263,6 @@ const toPullRequest = Effect.fnUntraced(function* (pages: ReadonlyArray<PullRequ
     ),
   };
 });
-
-type Position = Pick<
-  PullRequestPage["repository"]["pullRequest"],
-  "headRefOid" | "baseRefName" | "state"
->;
 
 const EMPTY_LIST = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } as const;
 
@@ -665,6 +653,34 @@ const DismissReview = GraphQL.mutation("DismissReview", {
   }),
 });
 
+/* Types */
+
+type PullRequestPage = GraphQL.Result<typeof PullRequestQuery>;
+
+type Cursors = Pick<
+  GraphQL.Variables<typeof PullRequestQuery>,
+  "reviewsAfter" | "checksAfter" | "rulesAfter"
+>;
+
+type Position = Pick<
+  PullRequestPage["repository"]["pullRequest"],
+  "headRefOid" | "baseRefName" | "state"
+>;
+
+type PageInfo = typeof PageInfo.Type;
+type BranchRule = typeof BranchRule.Type;
+export type Account = typeof Account.Type;
+export type Review = typeof Review.Type;
+export type CheckRun = typeof CheckRun.Type;
+export type StatusContext = typeof StatusContext.Type;
+export type StatusCheck = typeof StatusCheck.Type;
+export type Reaction = typeof Reaction.Type;
+export type AuthorClaims = typeof AuthorClaims.Type;
+export type DiffPosition = typeof DiffPosition.Type;
+export type LineComment = typeof LineComment.Type;
+export type ReviewThread = typeof ReviewThread.Type;
+export type PullRequest = Effect.Success<ReturnType<typeof toPullRequest>>;
+
 /* Errors */
 
 export class PullRequestMoved extends Data.TaggedError("PullRequestMoved") {}
@@ -680,19 +696,3 @@ export class ApprovalRefused extends Data.TaggedError("ApprovalRefused")<{
 export class DismissalRefused extends Data.TaggedError("DismissalRefused")<{
   readonly message: string;
 }> {}
-
-/* Types */
-
-type PageInfo = typeof PageInfo.Type;
-type BranchRule = typeof BranchRule.Type;
-export type Account = typeof Account.Type;
-export type Review = typeof Review.Type;
-export type CheckRun = typeof CheckRun.Type;
-export type StatusContext = typeof StatusContext.Type;
-export type StatusCheck = typeof StatusCheck.Type;
-export type Reaction = typeof Reaction.Type;
-export type AuthorClaims = typeof AuthorClaims.Type;
-export type DiffPosition = typeof DiffPosition.Type;
-export type LineComment = typeof LineComment.Type;
-export type ReviewThread = typeof ReviewThread.Type;
-export type PullRequest = Effect.Success<ReturnType<typeof toPullRequest>>;

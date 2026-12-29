@@ -3,11 +3,7 @@ import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Struct from "effect/Struct";
 
-interface Head {
-  readonly pullRequestNumber: number;
-  readonly sha: string;
-  readonly updatedAt: string;
-}
+/* Public */
 
 export const makeStore = Effect.gen(function* () {
   const { storage } = yield* Cloudflare.DurableObjectState;
@@ -51,3 +47,11 @@ const RECORD_UNLESS_OLDER = `
 `;
 
 const FIND_BY_SHA = "SELECT pull_request FROM heads WHERE sha = ?";
+
+/* Types */
+
+interface Head {
+  readonly pullRequestNumber: number;
+  readonly sha: string;
+  readonly updatedAt: string;
+}

@@ -13,9 +13,6 @@ import type { LineComment, Reaction } from "../../src/github/client.ts";
 export const INSTALLATION_ID = 7;
 export const REPOSITORY = "acme/app";
 export const APP_SLUG = "acme-reviewer";
-
-const APP_ID = "1234";
-const TOKEN = "installation-token";
 export const READ_ONLY_TOKEN = "read-only-token";
 export const REPOSITORY_ID = 42;
 export const PULL_REQUEST_ID = "PR_1";
@@ -25,84 +22,6 @@ export const PERMISSIONS = {
   checks: "write",
   statuses: "read",
 };
-
-const FILES_IN_A_COMPARISON = 300;
-const LINES_IN_A_COMPARISON = 20_000;
-const LONGEST_TEXT = 512_000;
-const LONGEST_SUMMARY = 65_535;
-
-const keys = generateKeyPairSync("rsa", {
-  modulusLength: 2048,
-  publicKeyEncoding: { type: "spki", format: "pem" },
-  privateKeyEncoding: { type: "pkcs1", format: "pem" },
-});
-
-export interface World {
-  appId: string;
-  appSlug: string;
-  privateKey: string;
-  permissions: object;
-  policy: string | undefined;
-  proposedPolicy: string | undefined;
-  title: string;
-  body: string;
-  state: "open" | "closed" | "merged";
-  draft: boolean;
-  openedBy: string | null;
-  head: string;
-  base: string;
-  headRepositoryId: number | null;
-  files: ReadonlyArray<{
-    filename: string;
-    previous_filename?: string;
-    changes?: number;
-    patch?: string;
-  }>;
-  changedFiles: number | undefined;
-  commits: ReadonlyArray<string | null>;
-  reviews: ReadonlyArray<{
-    id: number;
-    login: string | null;
-    state?: string;
-    commit?: string;
-    dismissalMessage?: string;
-  }>;
-  readers: ReadonlyArray<string>;
-  deletedComments: ReadonlyArray<string>;
-  comments: ReadonlyArray<Comment>;
-  reviewThreads: ReadonlyArray<ReviewThread>;
-  teams: Readonly<Record<string, ReadonlyArray<string>>>;
-  tree: ReadonlyArray<string>;
-  requiredChecks: ReadonlyArray<string>;
-  checkRuns: ReadonlyArray<{ name: string; status?: string; conclusion?: string }>;
-  statuses: ReadonlyArray<{ context: string; state: string }>;
-  outages: Array<number | (() => Response)>;
-  loseAnswerTo: string | undefined;
-  answersInstead: Readonly<Record<string, () => Response>>;
-  beforeEach: (request: string) => void;
-}
-
-interface Comment {
-  readonly id: string;
-  readonly body: string;
-  readonly viewerDidAuthor: boolean;
-}
-
-export interface ReviewThread extends LineComment {
-  readonly url: string;
-  readonly commit: string;
-  readonly viewerDidAuthor: boolean;
-  readonly isOutdated: boolean;
-}
-
-export interface PostedCheck {
-  readonly commit: string;
-  readonly name: string;
-  readonly status: string;
-  readonly conclusion?: string;
-  readonly title: string;
-  readonly summary: string;
-}
 
 export const makeFakeGitHub = (changes: Partial<World> = {}) => {
   const world: World = {
@@ -144,6 +63,8 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
   const checks = new Map<number, PostedCheck>();
   const comparisons = new Map<string, Pick<World, "files" | "commits">>();
   const reactions: Array<ReactionVariables> = [];
+
+  /* Private */
 
   const respondToRequest = Effect.fnUntraced(function* (
     request: HttpClientRequest.HttpClientRequest,
@@ -499,50 +420,23 @@ export const makeCommentPayload = (changes: object = {}) => ({
   ...changes,
 });
 
-interface TokenLimits {
-  readonly repository_ids: ReadonlyArray<number>;
-  readonly permissions: object;
-}
+export const graphQlError = (type: string, message: string) =>
+  Response.json({ data: null, errors: [{ type, message }] });
 
-interface OperationBody {
-  readonly operationName: string;
-  readonly variables: never;
-}
+/* Helpers */
 
-interface ReactionVariables {
-  readonly commentId: string;
-  readonly reaction: Reaction;
-}
+const APP_ID = "1234";
+const TOKEN = "installation-token";
+const FILES_IN_A_COMPARISON = 300;
+const LINES_IN_A_COMPARISON = 20_000;
+const LONGEST_TEXT = 512_000;
+const LONGEST_SUMMARY = 65_535;
 
-interface PullRequestVariables {
-  readonly reviewsAfter: string | null;
-  readonly checksAfter: string | null;
-  readonly rulesAfter: string | null;
-}
-
-interface ReviewVariables {
-  readonly pullRequestId: string;
-  readonly commit: string;
-  readonly threads: ReadonlyArray<LineComment>;
-}
-
-interface ApprovalVariables {
-  readonly pullRequestId: string;
-  readonly commit: string;
-}
-
-interface DismissalVariables {
-  readonly approvalId: string;
-  readonly message: string;
-}
-
-interface CheckRunBody {
-  readonly name?: string;
-  readonly head_sha?: string;
-  readonly status: string;
-  readonly conclusion?: string;
-  readonly output: { readonly title: string; readonly summary: string };
-}
+const keys = generateKeyPairSync("rsa", {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: "spki", format: "pem" },
+  privateKeyEncoding: { type: "pkcs1", format: "pem" },
+});
 
 const jsonIn = ({ body }: HttpClientRequest.HttpClientRequest) => {
   if (body._tag !== "Uint8Array") throw new Error("Expected a JSON body");
@@ -601,9 +495,6 @@ const pageAfter = <A>(cursor: string | null, items: ReadonlyArray<A>) => {
   };
 };
 
-export const graphQlError = (type: string, message: string) =>
-  Response.json({ data: null, errors: [{ type, message }] });
-
 const notFound = (operation: string, id: string) =>
   Response.json({
     data: { [operation]: null },
@@ -630,3 +521,117 @@ const isAcceptedJwt = (jwt: string, nowMillis: number) => {
 
   return iss === APP_ID && iat <= now && now < exp && exp <= now + 600;
 };
+
+/* Types */
+
+export interface World {
+  appId: string;
+  appSlug: string;
+  privateKey: string;
+  permissions: object;
+  policy: string | undefined;
+  proposedPolicy: string | undefined;
+  title: string;
+  body: string;
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  openedBy: string | null;
+  head: string;
+  base: string;
+  headRepositoryId: number | null;
+  files: ReadonlyArray<{
+    filename: string;
+    previous_filename?: string;
+    changes?: number;
+    patch?: string;
+  }>;
+  changedFiles: number | undefined;
+  commits: ReadonlyArray<string | null>;
+  reviews: ReadonlyArray<{
+    id: number;
+    login: string | null;
+    state?: string;
+    commit?: string;
+    dismissalMessage?: string;
+  }>;
+  readers: ReadonlyArray<string>;
+  deletedComments: ReadonlyArray<string>;
+  comments: ReadonlyArray<Comment>;
+  reviewThreads: ReadonlyArray<ReviewThread>;
+  teams: Readonly<Record<string, ReadonlyArray<string>>>;
+  tree: ReadonlyArray<string>;
+  requiredChecks: ReadonlyArray<string>;
+  checkRuns: ReadonlyArray<{ name: string; status?: string; conclusion?: string }>;
+  statuses: ReadonlyArray<{ context: string; state: string }>;
+  outages: Array<number | (() => Response)>;
+  loseAnswerTo: string | undefined;
+  answersInstead: Readonly<Record<string, () => Response>>;
+  beforeEach: (request: string) => void;
+}
+
+interface Comment {
+  readonly id: string;
+  readonly body: string;
+  readonly viewerDidAuthor: boolean;
+}
+
+export interface ReviewThread extends LineComment {
+  readonly url: string;
+  readonly commit: string;
+  readonly viewerDidAuthor: boolean;
+  readonly isOutdated: boolean;
+}
+
+export interface PostedCheck {
+  readonly commit: string;
+  readonly name: string;
+  readonly status: string;
+  readonly conclusion?: string;
+  readonly title: string;
+  readonly summary: string;
+}
+
+interface TokenLimits {
+  readonly repository_ids: ReadonlyArray<number>;
+  readonly permissions: object;
+}
+
+interface OperationBody {
+  readonly operationName: string;
+  readonly variables: never;
+}
+
+interface ReactionVariables {
+  readonly commentId: string;
+  readonly reaction: Reaction;
+}
+
+interface PullRequestVariables {
+  readonly reviewsAfter: string | null;
+  readonly checksAfter: string | null;
+  readonly rulesAfter: string | null;
+}
+
+interface ReviewVariables {
+  readonly pullRequestId: string;
+  readonly commit: string;
+  readonly threads: ReadonlyArray<LineComment>;
+}
+
+interface ApprovalVariables {
+  readonly pullRequestId: string;
+  readonly commit: string;
+}
+
+interface DismissalVariables {
+  readonly approvalId: string;
+  readonly message: string;
+}
+
+interface CheckRunBody {
+  readonly name?: string;
+  readonly head_sha?: string;
+  readonly status: string;
+  readonly conclusion?: string;
+  readonly output: { readonly title: string; readonly summary: string };
+}

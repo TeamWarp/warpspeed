@@ -17,45 +17,6 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { failWithGitHubError, type GitHubError, gitHubHttpClient } from "./http.ts";
 
-const RS256 = Signature.rsaPkcs1v15({ hash: Digest.sha256, modulusLength: 2048 });
-
-const PrivateKey = Schema.SignaturePrivateKeyFromFormat(KeyFormat.pem(KeyFormat.pkcs1), RS256);
-
-const Claims = Schema.Struct({
-  iss: Schema.String,
-  iat: Schema.Int,
-  exp: Schema.Int,
-});
-
-const requiredPermission = <const Levels extends ReadonlyArray<string>>(
-  name: string,
-  levels: Levels,
-) => {
-  const message = `The GitHub App needs its ${name} permission approved (${levels[0]})`;
-
-  return Schema.Literals(levels).annotate({ message }).annotateKey({ messageMissingKey: message });
-};
-
-const AccessToken = Schema.Struct({
-  token: Schema.RedactedFromValue(Schema.String),
-  expires_at: Schema.DateTimeUtcFromString,
-  permissions: Schema.Struct({
-    contents: requiredPermission("Contents", ["read", "write"]),
-    pull_requests: requiredPermission("Pull requests", ["write"]),
-    checks: requiredPermission("Checks", ["write"]),
-    statuses: requiredPermission("Commit statuses", ["read", "write"]),
-  }),
-});
-
-const ReadOnlyToken = Schema.Struct({
-  ...AccessToken.fields,
-  permissions: Schema.Struct({ contents: Schema.Literal("read") }),
-});
-
-type ExpiringToken = Pick<typeof AccessToken.Type, "token" | "expires_at">;
-
-const AppDetails = Schema.Struct({ slug: Schema.NonEmptyString });
-
 export class GitHubApp extends Context.Service<
   GitHubApp,
   {
@@ -76,6 +37,28 @@ export class GitHubApp extends Context.Service<
       const http = yield* gitHubHttpClient;
       const savedTokens = yield* Ref.make(HashMap.empty<string, ExpiringToken>());
 
+      /* Public */
+
+      const getAppSlug = Effect.fn("GitHubApp.getAppSlug")(function* () {
+        const { slug } = yield* requestAsApp(HttpClientRequest.get("/app"), AppDetails);
+
+        return slug;
+      });
+
+      const tokenFor = Effect.fn("GitHubApp.tokenFor")((installationId: number) =>
+        reuseToken(`${installationId}`, requestToken(installationId)),
+      );
+
+      const readOnlyTokenFor = Effect.fn("GitHubApp.readOnlyTokenFor")(
+        (installationId: number, repositoryId: number) =>
+          reuseToken(
+            `${installationId}/${repositoryId}`,
+            requestReadOnlyToken(installationId, repositoryId),
+          ),
+      );
+
+      /* Private */
+
       const requestAsApp = <S extends Schema.ConstraintDecoder<unknown>>(
         request: HttpClientRequest.HttpClientRequest,
         schema: S,
@@ -94,12 +77,6 @@ export class GitHubApp extends Context.Service<
           Effect.provideService(Signature.Signature, signature),
           Effect.catch(failWithGitHubError),
         );
-
-      const getAppSlug = Effect.fn("GitHubApp.getAppSlug")(function* () {
-        const { slug } = yield* requestAsApp(HttpClientRequest.get("/app"), AppDetails);
-
-        return slug;
-      });
 
       const requestToken = Effect.fn("GitHubApp.requestToken")((installationId: number) =>
         requestAsApp(postAccessToken(installationId), AccessToken),
@@ -130,18 +107,6 @@ export class GitHubApp extends Context.Service<
 
         return newToken.token;
       });
-
-      const tokenFor = Effect.fn("GitHubApp.tokenFor")((installationId: number) =>
-        reuseToken(`${installationId}`, requestToken(installationId)),
-      );
-
-      const readOnlyTokenFor = Effect.fn("GitHubApp.readOnlyTokenFor")(
-        (installationId: number, repositoryId: number) =>
-          reuseToken(
-            `${installationId}/${repositoryId}`,
-            requestReadOnlyToken(installationId, repositoryId),
-          ),
-      );
 
       return GitHubApp.of({ getAppSlug, tokenFor, readOnlyTokenFor });
     }),
@@ -193,3 +158,46 @@ const toConfigError = (cause: GitHubError) => {
 
   return new Config.ConfigError(new ConfigProvider.SourceError({ message, cause }));
 };
+
+/* Schemas */
+
+const RS256 = Signature.rsaPkcs1v15({ hash: Digest.sha256, modulusLength: 2048 });
+
+const PrivateKey = Schema.SignaturePrivateKeyFromFormat(KeyFormat.pem(KeyFormat.pkcs1), RS256);
+
+const Claims = Schema.Struct({
+  iss: Schema.String,
+  iat: Schema.Int,
+  exp: Schema.Int,
+});
+
+const requiredPermission = <const Levels extends ReadonlyArray<string>>(
+  name: string,
+  levels: Levels,
+) => {
+  const message = `The GitHub App needs its ${name} permission approved (${levels[0]})`;
+
+  return Schema.Literals(levels).annotate({ message }).annotateKey({ messageMissingKey: message });
+};
+
+const AccessToken = Schema.Struct({
+  token: Schema.RedactedFromValue(Schema.String),
+  expires_at: Schema.DateTimeUtcFromString,
+  permissions: Schema.Struct({
+    contents: requiredPermission("Contents", ["read", "write"]),
+    pull_requests: requiredPermission("Pull requests", ["write"]),
+    checks: requiredPermission("Checks", ["write"]),
+    statuses: requiredPermission("Commit statuses", ["read", "write"]),
+  }),
+});
+
+const ReadOnlyToken = Schema.Struct({
+  ...AccessToken.fields,
+  permissions: Schema.Struct({ contents: Schema.Literal("read") }),
+});
+
+const AppDetails = Schema.Struct({ slug: Schema.NonEmptyString });
+
+/* Types */
+
+type ExpiringToken = Pick<typeof AccessToken.Type, "token" | "expires_at">;
