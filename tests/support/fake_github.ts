@@ -8,7 +8,7 @@ import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Layer from "effect/Layer";
 import { AppSlug, GitHubApp } from "../../src/github/app.ts";
-import type { Reaction } from "../../src/github/client.ts";
+import type { LineComment, Reaction } from "../../src/github/client.ts";
 
 export const INSTALLATION_ID = 7;
 export const REPOSITORY = "acme/app";
@@ -46,7 +46,12 @@ export interface World {
   head: string;
   base: string;
   headRepositoryId: number | null;
-  files: ReadonlyArray<{ filename: string; previous_filename?: string; changes?: number }>;
+  files: ReadonlyArray<{
+    filename: string;
+    previous_filename?: string;
+    changes?: number;
+    patch?: string;
+  }>;
   changedFiles: number | undefined;
   commits: ReadonlyArray<string | null>;
   reviews: ReadonlyArray<{
@@ -58,6 +63,7 @@ export interface World {
   readers: ReadonlyArray<string>;
   deletedComments: ReadonlyArray<string>;
   comments: ReadonlyArray<Comment>;
+  reviewThreads: ReadonlyArray<ReviewThread>;
   teams: Readonly<Record<string, ReadonlyArray<string>>>;
   tree: ReadonlyArray<string>;
   requiredChecks: ReadonlyArray<string>;
@@ -73,6 +79,13 @@ interface Comment {
   readonly id: string;
   readonly body: string;
   readonly viewerDidAuthor: boolean;
+}
+
+export interface ReviewThread extends LineComment {
+  readonly url: string;
+  readonly commit: string;
+  readonly viewerDidAuthor: boolean;
+  readonly isOutdated: boolean;
 }
 
 export interface PostedCheck {
@@ -107,6 +120,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     readers: [],
     deletedComments: [],
     comments: [],
+    reviewThreads: [],
     teams: {},
     tree: [],
     requiredChecks: [],
@@ -281,6 +295,48 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     return Response.json({ data: { updateIssueComment: { clientMutationId: null } } });
   };
 
+  const answerReviewThreads = ({ after }: { after: string | null }) => {
+    const threads = world.reviewThreads.map(
+      ({ path, line, side, isOutdated, url, viewerDidAuthor }) => ({
+        path,
+        line: isOutdated ? null : line,
+        diffSide: side,
+        comments: { nodes: [{ url, viewerDidAuthor }] },
+      }),
+    );
+
+    return Response.json({
+      data: {
+        repository: {
+          pullRequest: {
+            id: PULL_REQUEST_ID,
+            state: world.state.toUpperCase(),
+            headRefOid: world.head,
+            reviewThreads: pageAfter(after, threads),
+          },
+        },
+      },
+    });
+  };
+
+  const answerNewReview = ({ pullRequestId, commit, threads }: ReviewVariables) => {
+    if (pullRequestId !== PULL_REQUEST_ID) return notFound("addPullRequestReview", pullRequestId);
+    if (!threads.every((thread) => isInDiff(world.files, thread))) {
+      return graphQlError("UNPROCESSABLE", "Line could not be resolved");
+    }
+
+    const added = threads.map((thread, index) => ({
+      ...thread,
+      url: `https://github.com/${REPOSITORY}/pull/1#discussion_r${world.reviewThreads.length + index + 1}`,
+      commit,
+      viewerDidAuthor: true,
+      isOutdated: false,
+    }));
+    world.reviewThreads = [...world.reviewThreads, ...added];
+    const comments = { nodes: added.map(({ url }) => ({ url })) };
+    return Response.json({ data: { addPullRequestReview: { pullRequestReview: { comments } } } });
+  };
+
   const answerReaction = (variables: ReactionVariables): Response => {
     if (world.deletedComments.includes(variables.commentId)) {
       return notFound("addReaction", variables.commentId);
@@ -361,6 +417,8 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     AddComment: answerNewComment,
     UpdateComment: answerEditedComment,
     AddReaction: answerReaction,
+    ReviewThreads: answerReviewThreads,
+    AddReview: answerNewReview,
   };
 
   const network = Layer.succeed(
@@ -424,6 +482,12 @@ interface PullRequestVariables {
   readonly rulesAfter: string | null;
 }
 
+interface ReviewVariables {
+  readonly pullRequestId: string;
+  readonly commit: string;
+  readonly threads: ReadonlyArray<LineComment>;
+}
+
 interface CheckRunBody {
   readonly name?: string;
   readonly head_sha?: string;
@@ -446,6 +510,25 @@ const toComparedFiles = (files: World["files"]) => {
     const { changes, ...rest } = toFile(file);
     lines += changes;
     return { ...rest, changes: lines > LINES_IN_A_COMPARISON ? 0 : changes };
+  });
+};
+
+const isInDiff = (files: World["files"], { path, line, side }: LineComment) => {
+  const { patch = "" } = files.find(({ filename }) => filename === path) ?? {};
+  let [left, right] = [0, 0];
+
+  return patch.split("\n").some((patchLine) => {
+    const [, leftStart, rightStart] = /^@@ -(\d+)\S* \+(\d+)/.exec(patchLine) ?? [];
+    if (leftStart && rightStart) {
+      [left, right] = [Number(leftStart), Number(rightStart)];
+      return false;
+    }
+
+    const [isRemoved, isAdded] = [patchLine.startsWith("-"), patchLine.startsWith("+")];
+    const isHere = side === "LEFT" ? !isAdded && left === line : !isRemoved && right === line;
+    if (!isAdded) left += 1;
+    if (!isRemoved) right += 1;
+    return isHere;
   });
 };
 

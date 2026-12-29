@@ -28,6 +28,8 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
       CommentsQuery,
       AddComment,
       UpdateComment,
+      ReviewThreadsQuery,
+      AddReview,
     ),
   ).pipe(
     Effect.provideServiceEffect(
@@ -89,6 +91,45 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
     Effect.catchIf(isRefusal, ({ message }) => new CommentRefused({ message })),
   );
 
+  const listReviewThreads = Effect.fn("GitHub.listReviewThreads")(function* (
+    pullRequestNumber: number,
+  ) {
+    const pages = yield* Stream.paginate(
+      null as string | null,
+      Effect.fnUntraced(function* (after) {
+        const page = yield* client.ReviewThreads({ owner, name, number: pullRequestNumber, after });
+        const { pullRequest } = page.repository;
+
+        return [[pullRequest], nextCursor(pullRequest.reviewThreads.pageInfo)] as const;
+      }),
+    ).pipe(Stream.runCollect);
+    const { id, state, headRefOid } = Array.getUnsafe(pages, 0);
+
+    return {
+      pullRequestId: id,
+      state,
+      headRefOid,
+      threads: Array.flatMap(pages, ({ reviewThreads }) => reviewThreads.nodes),
+    };
+  }, Effect.catch(failWithGitHubError));
+
+  /** All of them or none: GitHub refuses the whole review if it can't place one comment. */
+  const publishLineComments = Effect.fn("GitHub.publishLineComments")(
+    function* (
+      pullRequestId: string,
+      commit: string,
+      comments: Array.NonEmptyReadonlyArray<LineComment>,
+    ) {
+      const { addPullRequestReview } = yield* client
+        .AddReview({ pullRequestId, commit, threads: comments })
+        .pipe(Effect.provideService(IsSafeToRepeat, false));
+
+      return Array.map(addPullRequestReview.pullRequestReview.comments.nodes, ({ url }) => url);
+    },
+    Effect.catch(failWithGitHubError),
+    Effect.catchIf(isRefusal, ({ message }) => new CommentRefused({ message })),
+  );
+
   /* Private */
 
   const listComments = Effect.fnUntraced(function* (pullRequestNumber: number) {
@@ -120,7 +161,14 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
       Effect.catchIf(isNotFound, () => Effect.succeedNone),
     );
 
-  return { getPullRequest, getAuthorClaims, addReaction, publishComment };
+  return {
+    getPullRequest,
+    getAuthorClaims,
+    addReaction,
+    publishComment,
+    listReviewThreads,
+    publishLineComments,
+  };
 });
 
 export const hasPullRequestMoved = (before: Position, after: Position) =>
@@ -155,7 +203,7 @@ const cursorsAfter = (page: PullRequestPage, current: Cursors): Option.Option<Cu
 const nextCursor = ({ hasNextPage, endCursor }: PageInfo) =>
   hasNextPage ? Option.fromNullishOr(endCursor) : Option.none();
 
-const REFUSALS = ["FORBIDDEN", "NOT_FOUND", "UNPROCESSABLE"];
+const REFUSALS = ["FORBIDDEN", "NOT_FOUND", "UNPROCESSABLE", "VALIDATION"];
 
 const isRefusal = ({ _tag, cause }: GitHubError) =>
   _tag === "GitHubRequestError" && hasErrorOfType(cause, REFUSALS);
@@ -265,6 +313,8 @@ const BranchRule = Schema.Struct({
   ),
 });
 
+const PullRequestState = Schema.Literals(["OPEN", "CLOSED", "MERGED"]);
+
 const PullRequestQuery = GraphQL.query("PullRequest", {
   document: `
     query PullRequest(
@@ -337,7 +387,7 @@ const PullRequestQuery = GraphQL.query("PullRequest", {
       id: Schema.String,
       policyFile: Schema.NullOr(PolicyFile),
       pullRequest: Schema.Struct({
-        state: Schema.Literals(["OPEN", "CLOSED", "MERGED"]),
+        state: PullRequestState,
         isDraft: Schema.Boolean,
         changedFiles: Schema.Int,
         additions: Schema.Int,
@@ -457,6 +507,97 @@ const UpdateComment = GraphQL.mutation("UpdateComment", {
   }),
 });
 
+const DiffPosition = Schema.Struct({
+  path: Schema.String,
+  line: Schema.Int,
+  side: Schema.Literals(["LEFT", "RIGHT"]),
+});
+
+const LineComment = Schema.Struct({ ...DiffPosition.fields, body: Schema.String });
+
+/** GitHub keeps `line` up to date as commits are pushed, and it's null once that code changes. */
+const ReviewThread = Schema.Struct({
+  path: Schema.String,
+  line: Schema.NullOr(Schema.Int),
+  diffSide: DiffPosition.fields.side,
+  comments: Schema.Struct({
+    nodes: Schema.Array(Schema.Struct({ url: Schema.String, viewerDidAuthor: Schema.Boolean })),
+  }),
+});
+
+const ReviewThreadsQuery = GraphQL.query("ReviewThreads", {
+  document: `
+    query ReviewThreads($owner: String!, $name: String!, $number: Int!, $after: String) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          id
+          state
+          headRefOid
+          reviewThreads(first: 100, after: $after) {
+            nodes {
+              path
+              line
+              diffSide
+              comments(first: 1) { nodes { url viewerDidAuthor } }
+            }
+            pageInfo { hasNextPage endCursor }
+          }
+        }
+      }
+    }
+  `,
+  variables: {
+    owner: Schema.String,
+    name: Schema.String,
+    number: Schema.Int,
+    after: Schema.NullOr(Schema.String),
+  },
+  result: Schema.Struct({
+    repository: Schema.Struct({
+      pullRequest: Schema.Struct({
+        id: Schema.String,
+        state: PullRequestState,
+        headRefOid: Schema.String,
+        reviewThreads: listOf(ReviewThread),
+      }),
+    }),
+  }),
+});
+
+/** GitHub returns the comments in the order they were sent. */
+const AddReview = GraphQL.mutation("AddReview", {
+  document: `
+    mutation AddReview(
+      $pullRequestId: ID!
+      $commit: GitObjectID!
+      $threads: [DraftPullRequestReviewThread!]!
+    ) {
+      addPullRequestReview(
+        input: {
+          pullRequestId: $pullRequestId
+          commitOID: $commit
+          event: COMMENT
+          threads: $threads
+        }
+      ) {
+        pullRequestReview { comments(first: 100) { nodes { url } } }
+      }
+    }
+  `,
+  variables: {
+    pullRequestId: Schema.String,
+    commit: Schema.String,
+    threads: Schema.Array(LineComment),
+  },
+  result: Schema.Struct({
+    addPullRequestReview: Schema.Struct({
+      pullRequestReview: Schema.Struct({
+        comments: Schema.Struct({ nodes: Schema.Array(Schema.Struct({ url: Schema.String })) }),
+      }),
+    }),
+  }),
+});
+
 /* Errors */
 
 export class PullRequestMoved extends Data.TaggedError("PullRequestMoved") {}
@@ -476,4 +617,7 @@ export type StatusContext = typeof StatusContext.Type;
 export type StatusCheck = typeof StatusCheck.Type;
 export type Reaction = typeof Reaction.Type;
 export type AuthorClaims = typeof AuthorClaims.Type;
+export type DiffPosition = typeof DiffPosition.Type;
+export type LineComment = typeof LineComment.Type;
+export type ReviewThread = typeof ReviewThread.Type;
 export type PullRequest = Effect.Success<ReturnType<typeof toPullRequest>>;

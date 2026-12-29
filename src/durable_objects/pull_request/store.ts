@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import {
+  type FindingComment,
   type GivenApproval,
   type HistoryEvent,
   isHistoryEvent,
@@ -19,6 +20,7 @@ import type { ReviewReport } from "../../workflow/report.ts";
 /** The mock reviewer's results are still saved under `review` and `past-review:`. Never read those. */
 const LATEST_REVIEW = "latest-review";
 const EARLIER_REVIEW = "earlier-review:";
+const FINDING_COMMENTS = "finding-comments:";
 
 export const makeStore = Effect.gen(function* () {
   const { storage } = yield* Cloudflare.DurableObjectState;
@@ -26,16 +28,18 @@ export const makeStore = Effect.gen(function* () {
   const recordEvent = (event: HistoryEvent) => storage.put(`event:${event.delivery}`, event);
 
   const readHistory = Effect.gen(function* () {
-    const { events, authors, approvals, earlierReviews, latestReview } = yield* Effect.all(
+    const saved = yield* Effect.all(
       {
         events: storage.list<WebhookEvent>({ prefix: "event:" }),
         authors: storage.get<ReadonlyArray<string>>("authors"),
         approvals: storage.list<GivenApproval>({ prefix: "approval:" }),
         earlierReviews: storage.list<SavedReview>({ prefix: EARLIER_REVIEW }),
         latestReview: findReview,
+        findingComments: storage.list<ReadonlyArray<FindingComment>>({ prefix: FINDING_COMMENTS }),
       },
       { concurrency: "unbounded" },
     );
+    const { events, authors, approvals, earlierReviews, latestReview, findingComments } = saved;
     const savedReviews = [...earlierReviews.values(), ...Array.fromNullishOr(latestReview)];
 
     return {
@@ -43,7 +47,14 @@ export const makeStore = Effect.gen(function* () {
       authors: authors ?? [],
       approvals: Array.fromIterable(approvals.values()),
       reviews: Array.getSomes(Array.map(savedReviews, toFinishedReview)),
-      reportedReviews: Array.getSomes(Array.map(savedReviews, toReportedReview)),
+      reportedReviews: Array.getSomes(
+        Array.map(savedReviews, (review) =>
+          toReportedReview(
+            review,
+            findingComments.get(`${FINDING_COMMENTS}${review.request.reviewId}`),
+          ),
+        ),
+      ),
       hasOpenAppTag: yield* hasOpenAppTag,
     };
   });
@@ -79,6 +90,9 @@ export const makeStore = Effect.gen(function* () {
     storage.put(`${EARLIER_REVIEW}${review.request.reviewId}`, review);
 
   const deleteReview = storage.delete(LATEST_REVIEW);
+
+  const recordFindingComments = (reviewId: string, comments: ReadonlyArray<FindingComment>) =>
+    storage.put(`${FINDING_COMMENTS}${reviewId}`, comments);
 
   const recordAppTag = (appTag: SavedAppTag) =>
     storage.put(`app-tag:${appTag.commentId}`, appTag);
@@ -118,6 +132,7 @@ export const makeStore = Effect.gen(function* () {
     recordReview,
     archiveReview,
     deleteReview,
+    recordFindingComments,
     recordAppTag,
     recordAppTagUnlessSeen,
     findUnansweredAppTags,
@@ -131,11 +146,15 @@ export const makeStore = Effect.gen(function* () {
 const toFinishedReview = ({ request, outcome }: SavedReview): Option.Option<Review> =>
   outcome === null ? Option.none() : Option.some({ revision: request.revision, outcome });
 
-const toReportedReview = (saved: SavedReview): Option.Option<ReportedReview> => {
+const toReportedReview = (
+  saved: SavedReview,
+  findingComments: ReadonlyArray<FindingComment> = [],
+): Option.Option<ReportedReview> => {
   if (saved.outcome === null || saved.report === null) return Option.none();
 
   const { request, outcome, report, finishedAt } = saved;
-  return Option.some({ revision: request.revision, outcome, report, finishedAt });
+  const { repository, revision } = request;
+  return Option.some({ repository, revision, outcome, report, finishedAt, findingComments });
 };
 
 /* Types */

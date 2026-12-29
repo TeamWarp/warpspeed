@@ -12,7 +12,7 @@ import { makeSubmitTool, type Transcript } from "./submit.ts";
 
 export const makeReviewTools = Effect.fnUntraced(function* (repository: ReviewRepository) {
   const services = yield* Effect.context<ChildProcessSpawner>();
-  const { submitReview, submission } = yield* makeSubmitTool;
+  const { submitReview, submission } = yield* makeSubmitTool(repository);
 
   const gitTools = Array.map(
     Object.entries(makeGitTools(repository)),

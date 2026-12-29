@@ -10,7 +10,7 @@ import * as Effect from "effect/Effect";
 import { openReviewSession } from "../../src/container/session.ts";
 import { makeReviewTools } from "../../src/container/tools/index.ts";
 import { measureUsage } from "../../src/container/usage.ts";
-import { callTools, makeFakeModel, submit } from "../support/fake_model.ts";
+import { callTools, makeFakeModel, report, submit } from "../support/fake_model.ts";
 import { prepareOffline, withGit } from "../support/review_repository.ts";
 
 const usageAfter = Effect.fnUntraced(function* (turns: ReadonlyArray<AssistantMessage>) {
@@ -58,7 +58,10 @@ test.each<[string, number, ReadonlyArray<ToolCall>]>([
 ])("after reading %s, %d of the 4 changed files count as read", (_, changedFilesRead, calls) =>
   withGit(function* () {
     const uniqueCalls = Array.map(calls, (call, index) => ({ ...call, id: `call-${index}` }));
-    const usage = yield* usageAfter([callTools(...uniqueCalls), callTools(submit())]);
+    const usage = yield* usageAfter([
+      callTools(...uniqueCalls),
+      callTools(submit({ ...report, findings: [] })),
+    ]);
 
     expect(usage).toMatchObject({
       turns: 2,
@@ -77,8 +80,8 @@ test(
       stopReason: "error",
       errorMessage: "Connection closed.",
     });
-    const once = yield* usageAfter([callTools(submit())]);
-    const twice = yield* usageAfter([brokenOff, callTools(submit())]);
+    const once = yield* usageAfter([callTools(submit({ ...report, findings: [] }))]);
+    const twice = yield* usageAfter([brokenOff, callTools(submit({ ...report, findings: [] }))]);
 
     expect(once.turns).toBe(1);
     expect(twice.turns).toBe(2);

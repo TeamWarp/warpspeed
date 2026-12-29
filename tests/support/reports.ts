@@ -1,4 +1,11 @@
-import type { Finding, ReviewReport, ReviewUsage, Verdict } from "../../src/workflow/report.ts";
+import type { ReportedReview } from "../../src/evaluation/history.ts";
+import {
+  type Finding,
+  type ReviewReport,
+  type ReviewUsage,
+  toReviewVerdict,
+  type Verdict,
+} from "../../src/workflow/report.ts";
 
 export const usage: ReviewUsage = {
   model: "claude-opus-5-6",
@@ -18,7 +25,9 @@ export const usage: ReviewUsage = {
 export const findingWith = (changes: Partial<Finding> = {}): Finding => ({
   severity: "nit",
   path: "payments/refund.ts",
+  revision: "head",
   line: 12,
+  code: "await refund(charge, amount);",
   trigger: "A refund for more than the original charge",
   effect: "The customer is paid twice",
   support: "The ledger doesn't check the amount either",
@@ -36,4 +45,17 @@ export const reportThat = (
   findings,
   checked: [],
   uncertainty: [],
+});
+
+export const reviewWith = (
+  report: ReviewReport,
+  changes: Partial<ReportedReview> = {},
+): ReportedReview => ({
+  repository: "acme/app",
+  revision: { base: "main", mergeBase: "m1", head: "h1" },
+  outcome: toReviewVerdict(report),
+  finishedAt: 1,
+  report,
+  findingComments: [],
+  ...changes,
 });

@@ -10,10 +10,12 @@ import { GitHubApp } from "./app.ts";
 import {
   type AuthorClaims,
   type CommentRefused,
+  type LineComment,
   makeGraphQlApi,
   type PullRequest,
   type PullRequestMoved,
   type Reaction,
+  type ReviewThread,
 } from "./graphql.ts";
 import { type GitHubError, gitHubHttpClient } from "./http.ts";
 import {
@@ -30,9 +32,12 @@ export type {
   Account,
   AuthorClaims,
   CheckRun,
+  DiffPosition,
+  LineComment,
   PullRequest,
   Reaction,
   Review,
+  ReviewThread,
   StatusCheck,
   StatusContext,
 } from "./graphql.ts";
@@ -75,6 +80,20 @@ export class GitHub extends Context.Service<
       body: string,
       previousId: string | undefined,
     ): Effect.Effect<string, GitHubError | CommentRefused>;
+    listReviewThreads(pullRequestNumber: number): Effect.Effect<
+      {
+        readonly pullRequestId: string;
+        readonly state: PullRequest["state"];
+        readonly headRefOid: string;
+        readonly threads: ReadonlyArray<ReviewThread>;
+      },
+      GitHubError
+    >;
+    publishLineComments(
+      pullRequestId: string,
+      commit: string,
+      comments: Array.NonEmptyReadonlyArray<LineComment>,
+    ): Effect.Effect<ReadonlyArray<string>, GitHubError | CommentRefused>;
     listFiles(commit: string): Effect.Effect<Option.Option<ReadonlyArray<string>>, GitHubError>;
     publishCheck(
       commit: string,

@@ -58,7 +58,9 @@ export const stallUntilStopped = (lateAnswer: AssistantMessage) => {
 export const finding: ReviewReport["findings"][number] = {
   severity: "should-fix",
   path: "app.ts",
-  line: 2,
+  revision: "head",
+  line: 1,
+  code: "new",
   trigger: "An empty list",
   effect: "Crashes",
   support: "The caller doesn't check",

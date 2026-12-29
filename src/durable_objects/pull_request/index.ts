@@ -19,6 +19,11 @@ import { type ReviewReport, toReviewOutcome } from "../../workflow/report.ts";
 import type { Reviewer } from "../../workflow/reviewer.ts";
 import { checkAppTags } from "./app_tags.ts";
 import { publishCheckIfChanged, toCommitCheck } from "./check.ts";
+import {
+  publishFindingComments,
+  publishStatusComment,
+  queueStatusCommentIfChanged,
+} from "./comment.ts";
 import { makeGitHubJob, type ScheduleGitHubJob, type Target } from "./jobs.ts";
 import {
   cancelReviewIfNotNeeded,
@@ -26,10 +31,6 @@ import {
   giveUpOnReviewIfUnfinished,
   startReviewIfReady,
 } from "./review.ts";
-import {
-  publishStatusComment,
-  queueStatusCommentIfChanged,
-} from "./status_comment.ts";
 import { makeStore, Store } from "./store.ts";
 
 const REVIEW_DEADLINE = Duration.minutes(40);
@@ -81,7 +82,10 @@ export const makePullRequest = Effect.gen(function* () {
         const isAccepted = yield* finishReviewUnlessStale(
           request,
           report,
-          scheduleUpdateAfterReview(request),
+          Effect.andThen(
+            scheduleUpdateAfterReview(request),
+            scheduleFindingComments(toHeadTarget(request), Duration.zero),
+          ),
         );
 
         const attributes = {
@@ -182,6 +186,17 @@ export const makePullRequest = Effect.gen(function* () {
       toJobId: () => "status-comment",
       run: (target) =>
         publishStatusComment(target.pullRequestNumber).pipe(
+          Effect.provide(GitHub.layer(target)),
+          Effect.provideContext(services),
+        ),
+    });
+
+    const scheduleFindingComments = yield* makeGitHubJob({
+      name: "finding-comments",
+      description: "the comments on the diff",
+      toJobId: () => "finding-comments",
+      run: (target) =>
+        publishFindingComments(scheduleStatusAndReviewUpdate(target, Duration.zero)).pipe(
           Effect.provide(GitHub.layer(target)),
           Effect.provideContext(services),
         ),

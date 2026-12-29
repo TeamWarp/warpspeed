@@ -14,7 +14,7 @@ import * as Ref from "effect/Ref";
 import { openReviewSession } from "../../src/container/session.ts";
 import type { ReviewRepository } from "../../src/container/repository.ts";
 import { makeReviewTools } from "../../src/container/tools/index.ts";
-import type { ReviewReport } from "../../src/workflow/report.ts";
+import type { Finding, ReviewReport } from "../../src/workflow/report.ts";
 import { callTools, finding, makeFakeModel, report, submit } from "../support/fake_model.ts";
 import { prepareOffline, withGit } from "../support/review_repository.ts";
 
@@ -195,6 +195,86 @@ describe("submitReview", () => {
       expect(submitted).toEqual(Option.some({ toolCallId: correction.id, report }));
       expect(modelCalls).toBe(2);
     })(),
+  );
+
+  const reviewFindings = Effect.fnUntraced(function* (findings: ReadonlyArray<Partial<Finding>>) {
+    const { repository } = yield* prepareOffline({
+      mergeBase: { "app.ts": "a\nremoved()\nb\n", "gone.ts": "gone()\n" },
+      head: {
+        "app.ts": "a\r\n  charge(amount);\r\n\r\nb\n",
+        "logo.png": "\0\0",
+        "link.ts": { symlinkTo: "app.ts" },
+      },
+    });
+    const input = { ...report, findings: findings.map((changes) => ({ ...finding, ...changes })) };
+    const { session, submission } = yield* openSession(repository, [
+      callTools(submit(input)),
+      fauxAssistantMessage("I'm done."),
+    ]);
+    yield* Effect.promise(() => session.prompt("Review this."));
+    const [answer] = Array.flatMap(session.messages, (message) =>
+      message.role === "toolResult" ? message.content : [],
+    );
+
+    return {
+      isSubmitted: Option.isSome(yield* Ref.get(submission)),
+      text: answer?.type === "text" ? answer.text : "",
+    };
+  });
+
+  test.each<[string, Partial<Finding>]>([
+    ["the whole line", { line: 2, code: "  charge(amount);" }],
+    ["the line without its indentation", { line: 2, code: "charge(amount);\n" }],
+    ["part of the line", { line: 2, code: "charge" }],
+    ["a line that was deleted", { revision: "base", line: 2, code: "removed()" }],
+    ["a file that was deleted", { revision: "base", path: "gone.ts", line: 1, code: "gone()" }],
+    ["an empty line", { line: 3, code: "" }],
+    ["a binary file, which has no lines to quote", { path: "logo.png", line: 1, code: "" }],
+    ["a symlink, which has none either", { path: "link.ts", line: 1, code: "" }],
+  ])("accepts a finding that quotes %s", (_, changes) =>
+    withGit(function* () {
+      expect(yield* reviewFindings([changes])).toEqual({ isSubmitted: true, text: "Submitted." });
+    })(),
+  );
+
+  test.each<[string, Partial<Finding>, string]>([
+    [
+      "the wrong line",
+      { line: 1, code: "charge(amount);" },
+      "line 1 of app.ts in head doesn't contain that code. It's: a",
+    ],
+    [
+      "nothing",
+      { line: 2, code: " " },
+      "line 2 of app.ts in head doesn't contain that code. It's:   charge(amount);",
+    ],
+    [
+      "a deleted line as if it were still there",
+      { line: 2, code: "removed()" },
+      "line 2 of app.ts in head doesn't contain that code. It's:   charge(amount);",
+    ],
+    ["a line after the end", { line: 90 }, "app.ts only has 5 lines in head, so not 90"],
+    ["a file that isn't there", { path: "gone.ts" }, "gone.ts isn't a tracked file in head"],
+    ["a path written differently", { path: "./app.ts" }, "./app.ts isn't a tracked file in head"],
+  ])("refuses a finding that quotes %s, and says what's wrong", (_, changes, message) =>
+    withGit(function* () {
+      const { isSubmitted, text } = yield* reviewFindings([changes]);
+
+      expect(isSubmitted).toBe(false);
+      expect(text.trimEnd()).toBe(`findings[0]: ${message}`);
+    })(),
+  );
+
+  test(
+    "names every finding with a wrong line at once",
+    withGit(function* () {
+      const right = { line: 2, code: "charge(amount);" };
+      const { text } = yield* reviewFindings([{ line: 90 }, right, { path: "nope.ts" }]);
+
+      expect(text).toBe(
+        "findings[0]: app.ts only has 5 lines in head, so not 90\nfindings[2]: nope.ts isn't a tracked file in head",
+      );
+    }),
   );
 
   test.each<[string, ReviewReport]>([

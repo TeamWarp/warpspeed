@@ -1,17 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import * as Option from "effect/Option";
-import { describeReport } from "../../src/evaluation/describe_report.ts";
+import { describeFindingComment, describeReport } from "../../src/evaluation/describe_report.ts";
+import type { ReportedReview } from "../../src/evaluation/history.ts";
 import type { Finding } from "../../src/workflow/report.ts";
-import { findingWith, reportThat } from "../support/reports.ts";
+import { findingWith, reportThat, reviewWith } from "../support/reports.ts";
 
 const describeAll = (findings: ReadonlyArray<Finding>, uncertainty: ReadonlyArray<string> = []) =>
-  Option.getOrThrow(describeReport({ ...reportThat("rejected", findings), uncertainty }));
+  Option.getOrThrow(
+    describeReport(reviewWith({ ...reportThat("rejected", findings), uncertainty })),
+  );
 
 const countBytes = (text: string) => Buffer.byteLength(text);
 
 test("a report with nothing to say adds nothing", () => {
-  expect(describeReport(reportThat("passed"))).toEqual(Option.none());
-  expect(describeReport(reportThat("rejected"))).toEqual(Option.none());
+  expect(describeReport(reviewWith(reportThat("passed")))).toEqual(Option.none());
+  expect(describeReport(reviewWith(reportThat("rejected")))).toEqual(Option.none());
 });
 
 describe("what Pi wasn't sure about", () => {
@@ -28,7 +31,7 @@ describe("what Pi wasn't sure about", () => {
     (verdict) => {
       const report = { ...reportThat("rejected"), verdict, uncertainty };
 
-      expect(describeReport(report)).toEqual(Option.some(REASONS));
+      expect(describeReport(reviewWith(report))).toEqual(Option.some(REASONS));
     },
   );
 
@@ -47,7 +50,7 @@ describe("what Pi wasn't sure about", () => {
   test("is left out of a pass", () => {
     const report = { ...reportThat("passed"), uncertainty };
 
-    expect(describeReport(report)).toEqual(Option.none());
+    expect(describeReport(reviewWith(report))).toEqual(Option.none());
   });
 
   test("can't tag anyone, and shares its room with the findings", () => {
@@ -74,24 +77,102 @@ test("the most severe come first, and what doesn't block is folded away", () => 
     "  - **Evidence:** The ledger doesn\\'t check the amount either",
   ];
 
+  const linkTo = (line: number) =>
+    `[\`payments/refund.ts:${line}\`](<https://github.com/acme/app/blob/h1/payments/refund.ts?plain=1#L${line}>)`;
+
   expect(describeAll(findings)).toBe(
     [
-      "- **Blocker:** `payments/refund.ts:1`",
+      `- **Blocker:** ${linkTo(1)}`,
       ...details,
-      "- **Should fix:** `payments/refund.ts:2`",
+      `- **Should fix:** ${linkTo(2)}`,
       ...details,
       "",
       "<details>",
       "<summary>Not blocking</summary>",
       "",
-      "- **Nit:** `payments/refund.ts:3`",
+      `- **Nit:** ${linkTo(3)}`,
       ...details,
-      "- **Pre-existing:** `payments/refund.ts:4`",
+      `- **Pre-existing:** ${linkTo(4)}`,
       ...details,
       "",
       "</details>",
     ].join("\n"),
   );
+});
+
+describe("a finding with a comment on its line", () => {
+  const url = "https://github.com/acme/app/pull/1#discussion_r7";
+  const describeCommented = (
+    findings: ReadonlyArray<Finding>,
+    findingComments: ReportedReview["findingComments"],
+  ) =>
+    Option.getOrThrow(
+      describeReport(reviewWith(reportThat("rejected", findings), { findingComments })),
+    );
+
+  test("only takes one line, which links to the comment", () => {
+    const finding = findingWith({ severity: "blocker", effect: "Pays @octocat twice" });
+
+    expect(describeCommented([finding], [{ findingIndex: 0, url }])).toBe(
+      `- **Blocker:** [\`payments/refund.ts:12\`](<${url}>) Pays \\@\u200Boctocat twice`,
+    );
+  });
+
+  test("is told apart from the others, whatever order they're listed in", () => {
+    const findings = [
+      findingWith({ severity: "should-fix", line: 1, effect: "Without a comment" }),
+      findingWith({ severity: "blocker", line: 2, effect: "With a comment" }),
+    ];
+    const summary = describeCommented(findings, [{ findingIndex: 1, url }]);
+
+    expect(summary).toStartWith(
+      `- **Blocker:** [\`payments/refund.ts:2\`](<${url}>) With a comment\n- **Should fix:** `,
+    );
+    expect(summary).toContain("  - **Effect:** Without a comment");
+  });
+
+  test("has the rest of the details in that comment", () => {
+    expect(describeFindingComment(findingWith({ severity: "blocker" }))).toBe(
+      [
+        "**Blocker:** The customer is paid twice",
+        "",
+        "- **When:** A refund for more than the original charge",
+        "- **Evidence:** The ledger doesn\\'t check the amount either",
+      ].join("\n"),
+    );
+  });
+
+  test("can't tag anyone from there either, or get too long for GitHub", () => {
+    const text = "@octocat ".repeat(200);
+    const body = describeFindingComment(
+      findingWith({ trigger: text, effect: text, support: text }),
+    );
+
+    expect(body).not.toMatch(/@(?!\u200B)/);
+    expect(body.length).toBeLessThan(65_536);
+  });
+});
+
+describe("the link to the code", () => {
+  test.each<[string, Partial<Finding>, string]>([
+    ["the commit that was reviewed", {}, "h1/payments/refund.ts?plain=1#L12"],
+    [
+      "what it started from, for a deleted line",
+      { revision: "base" },
+      "m1/payments/refund.ts?plain=1#L12",
+    ],
+    [
+      "a path with symbols",
+      { path: "app/[id]/a (1)#?.md" },
+      "h1/app/%5Bid%5D/a%20(1)%23%3F.md?plain=1#L12",
+    ],
+    ["a path that tries to end the link", { path: "a>) @b" }, "h1/a%3E)%20%40b?plain=1#L12"],
+    ["a path with half an emoji", { path: "a\uD83D" }, "h1/a%EF%BF%BD?plain=1#L12"],
+  ])("goes to %s", (_, changes, expected) => {
+    expect(describeAll([findingWith(changes)])).toContain(
+      `](<https://github.com/acme/app/blob/${expected}>)`,
+    );
+  });
 });
 
 test("nothing is folded away when everything blocks", () => {
@@ -129,7 +210,7 @@ describe("what Pi writes is only ever text", () => {
     ["can't end its own code", "`a`` @octocat", "``` `a`` @octocat:12 ```"],
     ["stays on one line", "a\n\n@octocat", "`a @octocat:12`"],
   ])("a path %s", (_, path, expected) => {
-    expect(describeAll([findingWith({ path })])).toContain(`- **Nit:** ${expected}\n`);
+    expect(describeAll([findingWith({ path })])).toContain(`- **Nit:** [${expected}](<`);
   });
 });
 

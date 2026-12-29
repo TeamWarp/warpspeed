@@ -197,6 +197,7 @@ const ChangedFile = Schema.Struct({
   filename: Schema.String,
   previous_filename: Schema.optionalKey(Schema.String),
   changes: Schema.Int,
+  patch: Schema.optionalKey(Schema.String),
 });
 
 const Comparison = Schema.Struct({

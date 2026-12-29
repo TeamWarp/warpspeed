@@ -78,7 +78,7 @@ const describeReview = (
   const result = `The review of ${commit} ${describeOutcome(outcome, status, isReviewing)}`;
   const reasons = Option.flatMap(
     findLatestReport(reportedReviews, facts.revision, outcome),
-    ({ report }) => describeReport(report),
+    describeReport,
   );
 
   return Option.some(

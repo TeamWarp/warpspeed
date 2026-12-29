@@ -37,8 +37,15 @@ type HistoryEventName = {
 }[keyof typeof IS_KEPT_IN_HISTORY];
 
 export interface ReportedReview extends Review {
+  readonly repository: string;
   readonly report: ReviewReport;
   readonly finishedAt: number;
+  readonly findingComments: ReadonlyArray<FindingComment>;
+}
+
+export interface FindingComment {
+  readonly findingIndex: number;
+  readonly url: string;
 }
 
 export interface GivenApproval {

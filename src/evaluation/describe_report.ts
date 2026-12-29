@@ -4,8 +4,9 @@ import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Predicate from "effect/Predicate";
 import * as String from "effect/String";
-import { type Finding, needsFixing, type ReviewReport } from "../workflow/report.ts";
-import { escapeMarkdown, inlineCode } from "./markdown.ts";
+import { type Finding, needsFixing } from "../workflow/report.ts";
+import type { FindingComment, ReportedReview } from "./history.ts";
+import { escapeMarkdown, inlineCode, linkedCode } from "./markdown.ts";
 
 /** GitHub refuses a check whose summary is over 65,535, and a report isn't all that's in there. */
 const MOST_BYTES = 30_000;
@@ -19,8 +20,8 @@ const SEVERITIES: Record<Finding["severity"], { readonly rank: number; readonly 
   "pre-existing": { rank: 3, label: "Pre-existing" },
 };
 
-export const describeReport = (report: ReviewReport): Option.Option<string> => {
-  const entries = toEntries(report);
+export const describeReport = (review: ReportedReview): Option.Option<string> => {
+  const entries = toEntries(review);
   if (Array.isReadonlyArrayEmpty(entries)) return Option.none();
 
   const shown = takeEntriesThatFit(entries);
@@ -36,11 +37,29 @@ export const describeReport = (report: ReviewReport): Option.Option<string> => {
   );
 };
 
+export const describeFindingComment = ({ severity, trigger, effect, support }: Finding) =>
+  [
+    `${severityLabel(severity)} ${toPlainText(effect)}`,
+    "",
+    `- **When:** ${toPlainText(trigger)}`,
+    `- **Evidence:** ${toPlainText(support)}`,
+  ].join("\n");
+
 /* Helpers */
 
-const toEntries = (report: ReviewReport): ReadonlyArray<Entry> => {
-  const findings = Array.sort(report.findings, bySeverity);
+const toEntries = (review: ReportedReview): ReadonlyArray<Entry> => {
+  const { report, findingComments } = review;
+  const findings = Array.sort(
+    Array.map(report.findings, (finding, index) => ({
+      ...finding,
+      comment: Array.findFirst(findingComments, ({ findingIndex }) => findingIndex === index),
+    })),
+    bySeverity,
+  );
   const blocking = Array.filter(findings, needsFixing);
+  const toFindingEntry =
+    (section: Entry["section"]) =>
+    (finding: CommentedFinding): Entry => ({ section, markdown: listFinding(finding, review) });
   const isUnexplainedRejection =
     report.verdict !== "no_concerns" && Array.isReadonlyArrayEmpty(blocking);
 
@@ -56,22 +75,53 @@ const toEntries = (report: ReviewReport): ReadonlyArray<Entry> => {
 
 const bySeverity = Order.mapInput(Order.Number, ({ severity }: Finding) => SEVERITIES[severity].rank);
 
-const toFindingEntry =
-  (section: Entry["section"]) =>
-  ({ severity, path, line, trigger, effect, support }: Finding): Entry => ({
-    section,
-    markdown: [
-      `- **${SEVERITIES[severity].label}:** ${inlineCode(`${shortenText(path)}:${line}`)}`,
-      `  - **When:** ${escapeMarkdown(shortenText(trigger))}`,
-      `  - **Effect:** ${escapeMarkdown(shortenText(effect))}`,
-      `  - **Evidence:** ${escapeMarkdown(shortenText(support))}`,
-    ].join("\n"),
+const listFinding = (finding: CommentedFinding, review: ReportedReview) => {
+  const { severity, path, line, trigger, effect, support, comment } = finding;
+  const label = severityLabel(severity);
+  const location = `${shortenText(path)}:${line}`;
+  if (Option.isSome(comment)) {
+    return `- ${label} ${linkedCode(location, comment.value.url)} ${toPlainText(effect)}`;
+  }
+
+  const linkedLocation = Option.match(findCodeUrl(finding, review), {
+    onNone: () => inlineCode(location),
+    onSome: (codeUrl) => linkedCode(location, codeUrl),
   });
+  return [
+    `- ${label} ${linkedLocation}`,
+    `  - **When:** ${toPlainText(trigger)}`,
+    `  - **Effect:** ${toPlainText(effect)}`,
+    `  - **Evidence:** ${toPlainText(support)}`,
+  ].join("\n");
+};
+
+/** A path that's too long to show would also make the link too long. */
+const findCodeUrl = (
+  { path, revision, line }: Finding,
+  { repository, revision: { mergeBase, head } }: ReportedReview,
+) => {
+  if (path.length > LONGEST_TEXT) return Option.none();
+
+  const commit = revision === "base" ? mergeBase : head;
+  const encodedPath = Array.map(
+    String.split(String.toWellFormed(path), "/"),
+    encodeURIComponent,
+  ).join("/");
+
+  // Without `plain`, GitHub renders a Markdown file, and that has no lines to link to.
+  return Option.some(
+    `https://github.com/${repository}/blob/${commit}/${encodedPath}?plain=1#L${line}`,
+  );
+};
+
+const severityLabel = (severity: Finding["severity"]) => `**${SEVERITIES[severity].label}:**`;
 
 const toUncertaintyEntry = (note: string): Entry => ({
   section: "uncertainty",
-  markdown: `- ${escapeMarkdown(shortenText(note))}`,
+  markdown: `- ${toPlainText(note)}`,
 });
+
+const toPlainText = (text: string) => escapeMarkdown(shortenText(text));
 
 const shortenText = (text: string) =>
   text.length <= LONGEST_TEXT ? text : `${String.takeLeft(text, LONGEST_TEXT)}…`;
@@ -103,6 +153,10 @@ const foldAway = (list: string) =>
   `<details>\n<summary>Not blocking</summary>\n\n${list}\n\n</details>`;
 
 /* Types */
+
+interface CommentedFinding extends Finding {
+  readonly comment: Option.Option<FindingComment>;
+}
 
 interface Entry {
   readonly section: "blocking" | "uncertainty" | "not blocking";

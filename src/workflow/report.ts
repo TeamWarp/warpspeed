@@ -42,7 +42,9 @@ const Notes = Schema.Array(Text).check(Schema.isMaxLength(MAX_NOTES));
 const Finding = Schema.Struct({
   severity: Schema.Literals(["blocker", "should-fix", "nit", "pre-existing"]),
   path: Text,
+  revision: Schema.Literals(["head", "base"]),
   line: Schema.Int.check(Schema.isGreaterThan(0)),
+  code: Text,
   trigger: Text,
   effect: Text,
   support: Text,

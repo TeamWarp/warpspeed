@@ -30,6 +30,8 @@ export const inlineCode = (text: string) => {
   return `${fence}${padding}${line}${padding}${fence}`;
 };
 
+export const linkedCode = (text: string, url: string) => `[${inlineCode(text)}](<${url}>)`;
+
 export const escapeMarkdown = (text: string) =>
   toSingleLine(text)
     .replaceAll(GITHUB_SHORTHAND, ZERO_WIDTH_SPACE)

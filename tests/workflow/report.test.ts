@@ -14,7 +14,9 @@ import { effect } from "../support/effect.ts";
 const findingWith = (changes: Partial<Finding> = {}): Finding => ({
   severity: "nit",
   path: "payments/refund.ts",
+  revision: "head",
   line: 12,
+  code: "await refund(charge, amount);",
   trigger: "A refund for more than the original charge",
   effect: "The customer is paid twice",
   support: "payments/ledger.ts:40 doesn't check the amount either",
@@ -76,7 +78,9 @@ describe("a report", () => {
   test.each([
     "severity",
     "path",
+    "revision",
     "line",
+    "code",
     "trigger",
     "effect",
     "support",
@@ -114,6 +118,12 @@ describe("a report", () => {
     ["a negative line", { findings: [findingWith({ line: -1 })] }],
     ["half a line", { findings: [findingWith({ line: 1.5 })] }],
     ["a line in quotes", { findings: [{ ...findingWith(), line: "12" }] }],
+    [
+      "a revision that isn't part of the diff",
+      {
+        findings: [{ ...findingWith(), revision: "defaultBranch" }],
+      },
+    ],
     ["no path", { findings: [{ ...findingWith(), path: null }] }],
     ["a note that isn't text", { checked: [1] }],
   ])(
@@ -176,6 +186,7 @@ describe("a report's size", () => {
 
   test.each([
     ["path", "a"],
+    ["code", "a"],
     ["trigger", "a"],
     ["effect", "a"],
     ["support", "a"],

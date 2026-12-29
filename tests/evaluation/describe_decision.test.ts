@@ -3,7 +3,7 @@ import * as Option from "effect/Option";
 import { describeDecision } from "../../src/evaluation/describe_decision.ts";
 import type { ReportedReview } from "../../src/evaluation/history.ts";
 import type { Decision, Facts, Requirement, Review } from "../../src/policy/decide_approval.ts";
-import { findingWith, reportThat } from "../support/reports.ts";
+import { findingWith, reportThat, reviewWith } from "../support/reports.ts";
 
 const revision = { base: "main", mergeBase: "m1", head: "abc1234f00ba7" };
 
@@ -105,12 +105,11 @@ describe("the findings that are shown", () => {
     outcome: Review["outcome"],
     effect: string,
     head = revision.head,
-  ): ReportedReview => ({
-    revision: { ...revision, head },
-    outcome,
-    finishedAt,
-    report: reportThat(outcome === "passed" ? "passed" : "rejected", [findingWith({ effect })]),
-  });
+  ) =>
+    reviewWith(
+      reportThat(outcome === "passed" ? "passed" : "rejected", [findingWith({ effect })]),
+      { revision: { ...revision, head }, outcome, finishedAt },
+    );
   const effectsShownFor = (reportedReviews: ReadonlyArray<ReportedReview>) => {
     const { summary } = describeDecision(
       { ...facts, reviews: reportedReviews },
@@ -148,7 +147,7 @@ describe("the findings that are shown", () => {
 
   test("give way to what the review wasn't sure about when there are none", () => {
     const report = { ...reportThat("rejected"), uncertainty: ["Whether the ledger retries"] };
-    const review: ReportedReview = { revision, outcome: "rejected", finishedAt: 1, report };
+    const review = reviewWith(report, { revision });
     const { summary } = describeDecision(
       { ...facts, reviews: [review] },
       { status: "waiting", requirements: [waiting] },

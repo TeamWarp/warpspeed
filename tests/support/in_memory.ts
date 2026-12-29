@@ -176,5 +176,6 @@ export const inMemoryNamespace = <Shape, R1, R2>(
     runJobs: runJobsOf("evaluate"),
     runReviewDeadline: runJobsOf("review-deadline"),
     runStatusComment: runJobsOf("status-comment"),
+    runFindingComments: runJobsOf("finding-comments"),
   };
 };

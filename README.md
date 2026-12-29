@@ -53,7 +53,7 @@ On the App's **Permissions & events** page, set these permissions and subscribe 
 | Repository permission | What it's for | Events |
 | --- | --- | --- |
 | Contents (read) | Read `warpspeed.yml` and the repository's files | |
-| Pull requests (read and write) | Read changes and reviews, submit approvals, and react to reviews and comments on the diff | `pull_request`, `pull_request_review`, `pull_request_review_comment` |
+| Pull requests (read and write) | Read changes and reviews, submit approvals, comment on the diff, and react to reviews and comments on the diff | `pull_request`, `pull_request_review`, `pull_request_review_comment` |
 | Issues (read and write) | Read comments in a pull request's main thread, which GitHub counts as issue comments, and react to them | `issue_comment` |
 | Checks (read and write) | Publish our check and read CI results | `check_suite` |
 | Commit statuses (read) | Read CI results that aren't checks, such as Vercel's | `status` |
