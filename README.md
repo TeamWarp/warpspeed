@@ -1,90 +1,320 @@
-# warpspeed
+Automated code review and approval for teams that move fast. Warpspeed finds bugs and automatically approves pull requests when it doesn't.
 
-To install dependencies:
+## Get Started
 
-```bash
+1. **[Clone Warpspeed](#1-clone-warpspeed)** and install dependencies with `bun install`.
+2. **[Create a GitHub App](#2-create-a-github-app)** with the required permissions.
+3. **[Configure your environment](#3-configure-your-environment).** Copy `.env.example` to `.env` and add your GitHub App credentials, webhook secret, and Anthropic API key.
+4. **[Deploy to Cloudflare](#4-deploy-to-cloudflare)** and set your GitHub App’s webhook URL to `<worker URL>/webhooks/github`.
+5. **[Install the GitHub App](#5-install-the-github-app)** on the repositories you want reviewed.
+6. **[Configure your repository](#6-configure-your-repository)** with [`warpspeed.yml`](warpspeed.yml). Start with `mode: observe` to try your rules without automatic approvals.
+7. **[Request your first review](#7-request-your-first-review)** by tagging your App in a pull request comment.
+
+## Examples
+
+Copy one of these examples into `warpspeed.yml` at the root of your repository.
+
+> [!TIP]
+> Set `mode: observe` in any example to see what Warpspeed would approve without submitting approvals or blocking merges.
+
+### Automatically approve small changes
+
+Warpspeed approves pull requests that pass review and change at most 250 lines. Additions and deletions both count.
+
+```yaml
+version: 1
+mode: enforce
+
+review_policy:
+  run: every_push
+
+rules:
+  - name: All changes
+    paths: ["**"]
+    auto_approve: { max_lines: 250 }
+```
+
+| Pull request | Result |
+| --- | --- |
+| Adds 200 lines and removes 50 | Warpspeed approves if review passes |
+| Adds 200 lines and removes 51 | Requires human approval |
+
+### Require human approval for sensitive files
+
+Keep the 250-line limit, but require a human for changes to authentication, infrastructure, or CI. Warpspeed can only approve a pull request if **every matching rule** allows it.
+
+```yaml
+version: 1
+mode: enforce
+
+review_policy:
+  run: every_push
+
+rules:
+  - name: All changes
+    paths: ["**"]
+    auto_approve: { max_lines: 250 }
+
+  - name: Authentication, infrastructure, and CI
+    paths: ["src/auth/**", "infra/**", ".github/workflows/**"]
+```
+
+| Pull request | Result |
+| --- | --- |
+| Fixes a typo in `README.md` | Warpspeed approves if review passes |
+| Changes 100 lines in `src/button.ts` | Warpspeed approves if review passes |
+| Changes 100 lines in `src/button.ts` and one in `src/auth/login.ts` | Requires human approval |
+| Updates `.github/workflows/deploy.yml` | Requires human approval |
+| Changes 500 lines in `src/button.ts` | Requires human approval |
+
+### Automatically approve dependency updates
+
+Let Warpspeed approve updates of up to 100 lines from Dependabot or Renovate. Changes to any file outside `package.json` and `bun.lock` need human approval.
+
+```yaml
+version: 1
+mode: enforce
+
+review_policy:
+  run: every_push
+
+rules:
+  - name: Dependency updates
+    paths: ["package.json", "bun.lock"]
+    auto_approve:
+      only_authors: ["dependabot[bot]", "renovate[bot]"]
+      max_lines: 100
+```
+
+| Pull request | Result |
+| --- | --- |
+| Dependabot bumps a package version and updates 20 lines in `bun.lock` | Warpspeed approves if review passes |
+| A developer pushes a commit to the same pull request | Requires human approval |
+| Renovate updates `package.json` and `src/app.ts` | Requires human approval |
+
+## Setup
+
+You'll deploy Warpspeed to your Cloudflare account and try it on one repository. Your first review won't approve anything or block a merge.
+
+| What you need | Why |
+| --- | --- |
+| [Bun](https://bun.com/docs/installation) | Install dependencies and deploy Warpspeed |
+| [Docker](https://docs.docker.com/get-docker/) | Build the review container |
+| [Cloudflare Workers Paid](https://developers.cloudflare.com/containers/platform/pricing/) | Host Warpspeed and run containers, starting at $5/month |
+| [Anthropic API key](https://platform.claude.com/keys/api-keys) | Pay for Claude reviews based on usage |
+| [GitHub permissions](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) | Register and install an App on your account or organization |
+
+Set up with a coding agent
+
+Paste this prompt into your coding agent:
+
+```text
+Walk me through https://github.com/TeamWarp/warpspeed#setup for one repository.
+Have me enter secrets locally, never in chat. Ask before deploying or making
+changes on GitHub. Stop after the first manual review in observe mode.
+```
+
+
+
+### 1. Clone Warpspeed
+
+```sh
+git clone https://github.com/TeamWarp/warpspeed.git
+cd warpspeed
 bun install
 ```
 
-Create `.env` from the example and set `GITHUB_WEBHOOK_SECRET` and `ANTHROPIC_API_KEY`. 
+### 2. Create a GitHub App
 
-```bash
+Register the App under the account that owns the repository you want reviewed.
+
+- **Personal account:** [Open the prefilled GitHub App form](https://github.com/settings/apps/new?url=https%3A%2F%2Fgithub.com%2FTeamWarp%2Fwarpspeed&public=false&webhook_active=false&contents=read&pull_requests=write&issues=write&checks=write&statuses=read&merge_queues=read&members=read&events%5B%5D=pull_request&events%5B%5D=pull_request_review&events%5B%5D=pull_request_review_comment&events%5B%5D=issue_comment&events%5B%5D=check_suite&events%5B%5D=status&events%5B%5D=merge_group).
+- **Organization:** Copy the link above and insert `/organizations/YOUR-ORG` before `/settings`. For example, an organization named `acme` would use `github.com/organizations/acme/settings/apps/new` with the same query parameters.
+
+Give the App a unique name, like **Acme Reviewer**. Leave **Webhook → Active** unchecked until you have a deployment URL. Choose **Only on this account**, then click **Create GitHub App**. Keep the settings page open.
+
+Permissions and events Warpspeed needs
+
+| Permission | Access | Why | Events |
+| --- | --- | --- | --- |
+| Contents | Read | Read the code and `warpspeed.yml` | |
+| Pull requests | Read and write | Review changes, comment on the diff, and submit approvals | `pull_request`, `pull_request_review`, `pull_request_review_comment` |
+| Issues | Read and write | Read and react to tags in the pull request conversation | `issue_comment` |
+| Checks | Read and write | Publish the Warpspeed check and read CI results | `check_suite` |
+| Commit statuses | Read | Read CI results reported as statuses | `status` |
+| Merge queues | Read | Detect pull requests entering the merge queue | `merge_group` |
+| Metadata | Read | Check branch requirements and who has write access. GitHub grants this automatically. | |
+| Members (organization) | Read | Look up team members | |
+
+
+
+### 3. Configure your environment
+
+In the Warpspeed directory, create your local `.env` file:
+
+```sh
 cp .env.example .env
 ```
 
-Connect Cloudflare once. Running locally needs it too, because Alchemy keeps its deployment state there:
+Fill in these four values. Keep `.env` and the downloaded private key out of version control.
 
-```bash
+| Variable | Where to get it |
+| --- | --- |
+| `GITHUB_WEBHOOK_SECRET` | Run `openssl rand -hex 32` and paste the output here. You'll reuse it in step 4. |
+| `GITHUB_APP_ID` | Copy **App ID** from the App's **General** page, not the Client ID. |
+| `GITHUB_APP_PRIVATE_KEY` | Under **Private keys**, click **Generate a private key**. Paste the entire `.pem` file between the quotes, including the first and last lines. |
+| `ANTHROPIC_API_KEY` | [Create an API key](https://platform.claude.com/keys/api-keys) in the Claude Console. |
+
+### 4. Deploy to Cloudflare
+
+Start Docker. Connect your Cloudflare account once, then deploy:
+
+```sh
 bun alchemy profile edit --add Cloudflare
-```
-
-To run locally, start Docker first. Reviews run in a container, and Alchemy builds its image:
-
-```bash
-bun run dev
-```
-
-To type check:
-
-```bash
-bun check
-```
-
-To run the tests:
-
-```bash
-bun test
-```
-
-To deploy, which also needs Docker:
-
-```bash
 bun run deploy
 ```
 
-## GitHub App
+The deployment prints your Worker URL and the tag you'll use to request reviews. For example:
 
-Set the webhook URL to `<worker url>/webhooks/github` and the webhook secret to the value in `.env`. Then add the App's ID and a new private key to `.env`. Running locally and deploying both need them.
+```text
+{ url: 'https://warpspeed.acme.workers.dev', tag: '@acme-reviewer' }
+```
 
-You can name the App anything. Its name is also its tag, so an App called Acme Reviewer is tagged as `@acme-reviewer`. Each deploy looks the name up on GitHub and prints the tag. If you rename the App, deploy again.
+Back on the App's **General** page, check **Webhook → Active** and fill in:
 
-On the App's **Permissions & events** page, set these permissions and subscribe to their events:
+- **Webhook URL:** Append `/webhooks/github` to your Worker URL. For this example, that's `https://warpspeed.acme.workers.dev/webhooks/github`.
+- **Webhook secret:** Paste the same `GITHUB_WEBHOOK_SECRET` you saved in `.env`.
 
-| Repository permission | What it's for | Events |
+Click **Save changes**. Under **Permissions & events**, select any missing [events from step 2](#2-create-a-github-app) and save your changes.
+
+### 5. Install the GitHub App
+
+In the App's sidebar, click **Install App** → **Install** next to your account. Choose **Only select repositories**, pick one repository to try, and click **Install**.
+
+### 6. Configure your repository
+
+Switch to **the repository you want reviewed**. Add this `warpspeed.yml` at the root and merge it into the **default branch** before opening your test pull request.
+
+```yaml
+version: 1
+mode: observe
+
+review_policy:
+  run: manual
+
+rules:
+  - name: All changes
+    paths: ["**"]
+    auto_approve: { max_lines: 250 }
+```
+
+`manual` runs a review only when you tag the App. `observe` shows whether Warpspeed would approve the change without submitting an approval.
+
+### 7. Request your first review
+
+Open a pull request with a small change, like fixing a typo in the README. Use a branch in the same repository, not a fork. Post a **new comment** with the tag from step 4:
+
+```text
+@acme-reviewer
+```
+
+The App reacts with 👀. Look for **Observe mode: Reviewing** in the pull request checks. If the review passes, you'll see **Observe mode: Approved**.
+
+To review eligible changes on every push, set `run: every_push`. When you're ready for automatic approvals, set `mode: enforce`. See the [examples](#examples) or the `warpspeed.yml` [configuration reference](#warpspeedyml-configuration).
+
+Troubleshooting your first review
+
+| Symptom | What to check |
+| --- | --- |
+| Deploy can't find the App | Check that the App ID and private key belong to the same App. |
+| No `issue_comment` in **Advanced → Recent Deliveries** | Check that the App is installed on the repository and subscribed to `issue_comment`. |
+| A delivery returns `401` or `404` instead of `202` | For `401`, make sure the webhook secret matches `.env`. For `404`, check that the URL ends in `/webhooks/github`. |
+| No 👀 reaction | You need write access. [Tag the App](#asking-for-a-review) in a new comment, outside quotes or code. Editing a comment won't trigger a review. |
+
+
+
+## `warpspeed.yml` configuration
+
+Warpspeed reads `warpspeed.yml` from the root of your **default branch**. A pull request can't change its own approval rules.
+
+Every policy needs `version: 1`, `mode`, `review_policy.run`, and at least one entry in `rules`. Start with the [manual review setup](#6-configure-your-repository) or an [example](#examples).
+
+### Observe and enforce modes
+
+| `mode` | What happens on GitHub |
+| --- | --- |
+| `observe` | Warpspeed runs reviews and reports what it would do. The check stays neutral. The App doesn't submit or dismiss approvals. |
+| `enforce` | The App submits approvals for eligible changes. The check passes once the App has approved or people have satisfied every matching rule. |
+
+To block merges in `enforce` mode, make `<repository> approvals` a required status check in GitHub. For `acme/store`, the check is called `store approvals`. GitHub's own review requirements still apply.
+
+### When reviews run
+
+Warpspeed only starts automatic reviews for changes it could approve. It waits for required CI checks to pass and skips the review if people have already satisfied every rule.
+
+| `review_policy` field | Default | What it does |
 | --- | --- | --- |
-| Contents (read) | Read `warpspeed.yml` and the repository's files | |
-| Pull requests (read and write) | Read changes and reviews, submit approvals, comment on the diff, and react to reviews and comments on the diff | `pull_request`, `pull_request_review`, `pull_request_review_comment` |
-| Issues (read and write) | Read comments in a pull request's main thread, which GitHub counts as issue comments, and react to them | `issue_comment` |
-| Checks (read and write) | Publish our check and read CI results | `check_suite` |
-| Commit statuses (read) | Read CI results that aren't checks, such as Vercel's | `status` |
-| Merge queues (read) | See when a pull request enters the merge queue | `merge_group` |
-| Metadata (read) | See which checks a branch requires and who has write access. GitHub adds this one itself | |
+| `run` | Required | `manual` waits for a tag. `once` stops after the first pass or rejection on the pull request. `every_push` reviews each eligible revision. |
+| `drafts` | `false` | Set to `true` to review drafts. The App still waits until the pull request is ready before approving. |
+| `branches` | All branches | Limit automatic reviews to target branches, e.g. `[main, "release/**"]`. |
+| `ignore_paths` | `[]` | If any changed file matches, skip automatic review and require human approval for the **entire pull request**. |
+| `ignore_checks` | `[]` | List required CI checks by exact name to start reviews without waiting for them. This doesn't change GitHub's merge requirements. |
 
-It also needs the organization permission Members (read), to look up teams.
+[Tagging the App](#asking-for-a-review) starts a review without waiting for CI, even on a draft or a branch outside `branches`. It never overrides approval rules.
 
-When you add a permission, GitHub emails the organization's owners. It doesn't take effect until one of them approves it.
+### How rules match changes
 
-Run `bun lint` to find problems in the code and `bun fmt` to format it.
+Each rule needs a unique `name` and at least one pattern in `paths`. A rule matches if **any** changed file matches one of its patterns. **All matching rules apply**, regardless of order.
 
-This project was created using `bun init` in bun v1.5.0. [Bun](https://bun.com) is a fast all-in-one JavaScript runtime.
+- Write paths relative to the repository root: `"**"` for everything, `"src/auth/**"` for a directory, or `"**/*.ts"` for TypeScript files. Don't start a pattern with `/` or `!`.
+- For renamed files, Warpspeed checks both the old and new paths.
+- A file that no rule covers requires human approval. Changes to `warpspeed.yml` always require a fresh human approval.
 
-## When the App approves
+Each rule can use three kinds of conditions:
 
-With `mode: enforce`, the App approves a pull request once its review passes and every rule that applies has `auto_approve`. Its check only passes once GitHub has that approval, unless people already approved.
+- `if` applies the rule only when the conditions match.
+- `unless` skips the rule when the conditions match.
+- `auto_approve` lets Warpspeed approve in place of a person when the conditions match.
 
-- After a push, `dismiss_stale` decides which earlier approvals still count. Use `true` for none, `false` for all, or `{ people: false, app: true }` to choose separately. That last one is the default.
-- The App only dismisses its own approvals, never anyone else's.
-- If someone dismisses the App's approval, it doesn't approve that commit again. A new commit starts over.
-- It waits with drafts until they're ready.
+Each block needs at least one condition. **All conditions in the same block must match.**
 
-Switching to `mode: observe` leaves the approvals the App already gave, so dismiss those first. Removing `warpspeed.yml` does dismiss them, but only once something happens on each pull request.
+| Condition | Example | What it checks |
+| --- | --- | --- |
+| `opened_by` | `[ana, acme/payments]` | Only the pull request opener must be on the list. Later contributors don't affect this condition. |
+| `only_authors` | `["renovate[bot]"]` | The opener and everyone who authored, committed, or pushed changes must be on the list. |
+| `base` | `[main, "release/**"]` | The target branch must match one of the patterns. |
+| `max_lines` | `250` | Additions plus deletions across the whole pull request must not exceed this limit. An unknown line count doesn't match. |
 
-## Asking for a review
+For example, on a 51-line change, `if: { max_lines: 50 }` skips the rule entirely. `auto_approve: { max_lines: 50 }` keeps the rule and requires a human instead.
 
-Tag the App in a comment on a pull request, such as `@acme-reviewer`. You can do that in the main thread, on the diff, or in the summary of a review. The App reacts with 👀 and starts a review right away, whatever `warpspeed.yml` says about when reviews run.
+### Required approvals and approvers
 
-- You need write access to the repository.
-- Tags in quotes or code don't count, and neither do tags added by editing a comment.
-- Pull requests from forks can't be reviewed yet.
-- The App doesn't read the rest of your comment, so you can't give it instructions.
+By default, one person with write access must approve. The person who opened the pull request, anyone who contributed to it, and bots don't count. One person can satisfy several rules, but only counts once per rule.
+
+| Rule field | Default | What it does |
+| --- | --- | --- |
+| `approvals` | `1` | Number of distinct people required. Must be at least `1`. |
+| `approvers` | Any eligible person | Restrict approvals to GitHub usernames or teams, e.g. `[ana, acme/payments]`. Omit the `@`. |
+| `fallback` | None | Set to `anyone` if too few listed approvers remain after excluding authors. Those who remain must still approve, but other eligible people can fill the gap. |
+
+### Automatic approvals
+
+A passing review can replace human approvals only if **every matching rule** has an `auto_approve` block whose conditions match. Omit `auto_approve` from any rule that must always require a person.
+
+With `approvals: 2`, either two eligible people approve or the App approves on its own. One person and the App don't count as two approvals.
+
+If a review asks for a person or someone dismisses the App's approval, the App won't approve that revision again.
+
+### Stale approvals after a push
+
+Set `dismiss_stale` on each rule to choose which approvals still count after a push.
+
+| `dismiss_stale` | Human approvals | App approval |
+| --- | --- | --- |
+| `{ people: false, app: true }` (default) | Keep | Dismiss |
+| `true` | Stop counting | Dismiss |
+| `false` | Keep | Keep |
+| `{ people: true, app: false }` | Stop counting | Keep |
+
+Earlier approvals don't cover newly matching rules. The App keeps its approval only if every matching rule allows it and the change still qualifies. Warpspeed never dismisses a person's approval on GitHub.
 
