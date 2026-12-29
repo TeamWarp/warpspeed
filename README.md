@@ -1,4 +1,13 @@
-Automated code review and approval for teams that move fast. Warpspeed finds bugs and automatically approves pull requests when it doesn't.
+<div align="center">
+
+<img src="docs/assets/warpspeed.png" alt="Warpspeed" width="320">
+
+**Automated code review and approval for teams that move fast.**<br>
+Warpspeed finds bugs and automatically approves pull requests when it doesn't.
+
+[Get started](#get-started) · [Examples](#examples) · [Setup](#setup) · [Configuration](#warpspeedyml-configuration)
+
+</div>
 
 ## Get Started
 
