@@ -8,13 +8,16 @@ import type * as Option from "effect/Option";
 import * as String from "effect/String";
 import { GitHubApp } from "./app.ts";
 import {
+  type ApprovalRefused,
   type AuthorClaims,
   type CommentRefused,
+  type DismissalRefused,
   type LineComment,
   makeGraphQlApi,
   type PullRequest,
   type PullRequestMoved,
   type Reaction,
+  type Review,
   type ReviewThread,
 } from "./graphql.ts";
 import { type GitHubError, gitHubHttpClient } from "./http.ts";
@@ -27,7 +30,7 @@ import {
   type Team,
 } from "./rest.ts";
 
-export { hasPullRequestMoved, PullRequestMoved } from "./graphql.ts";
+export { findOurApprovals, hasPullRequestMoved, PullRequestMoved } from "./graphql.ts";
 export type {
   Account,
   AuthorClaims,
@@ -94,6 +97,14 @@ export class GitHub extends Context.Service<
       commit: string,
       comments: Array.NonEmptyReadonlyArray<LineComment>,
     ): Effect.Effect<ReadonlyArray<string>, GitHubError | CommentRefused>;
+    approvePullRequest(
+      pullRequestId: string,
+      commit: string,
+    ): Effect.Effect<Pick<Review, "id" | "fullDatabaseId">, GitHubError | ApprovalRefused>;
+    dismissApproval(
+      approvalId: string,
+      message: string,
+    ): Effect.Effect<void, GitHubError | DismissalRefused>;
     listFiles(commit: string): Effect.Effect<Option.Option<ReadonlyArray<string>>, GitHubError>;
     publishCheck(
       commit: string,

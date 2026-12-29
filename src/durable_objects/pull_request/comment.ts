@@ -13,7 +13,7 @@ import {
   GitHub,
   type ReviewThread,
 } from "../../github/client.ts";
-import { reviewsOfRevision } from "../../policy/decide_approval.ts";
+import { isPullRequestApproved, reviewsOfRevision } from "../../policy/decide_approval.ts";
 import type { ReviewRequest } from "../../workflow/index.ts";
 import type { Finding } from "../../workflow/report.ts";
 import type { JobScheduling } from "./jobs.ts";
@@ -104,7 +104,7 @@ const canTagHelp = (outcome: Evaluation["outcome"]) =>
   Option.exists(outcome, ({ facts, decision, needsReview }) => {
     const hasVerdict = Array.some(reviewsOfRevision(facts), ({ outcome }) => outcome !== "errored");
 
-    return decision.status === "waiting" && !needsReview && !facts.isFork && !hasVerdict;
+    return !isPullRequestApproved(decision) && !needsReview && !facts.isFork && !hasVerdict;
   });
 
 const commentOnLines = Effect.fnUntraced(function* (

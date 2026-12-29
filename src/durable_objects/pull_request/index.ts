@@ -18,6 +18,7 @@ import { type ReviewRequest, toReviewAttributes } from "../../workflow/index.ts"
 import { type ReviewReport, toReviewOutcome } from "../../workflow/report.ts";
 import type { Reviewer } from "../../workflow/reviewer.ts";
 import { checkAppTags } from "./app_tags.ts";
+import { reconcileApproval } from "./approval.ts";
 import { publishCheckIfChanged, toCommitCheck } from "./check.ts";
 import {
   publishFindingComments,
@@ -26,7 +27,7 @@ import {
 } from "./comment.ts";
 import { makeGitHubJob, type ScheduleGitHubJob, type Target } from "./jobs.ts";
 import {
-  cancelReviewIfNotNeeded,
+  cancelReviewUnlessAllowed,
   finishReviewUnlessStale,
   giveUpOnReviewIfUnfinished,
   startReviewIfReady,
@@ -105,7 +106,7 @@ export const makePullRequest = Effect.gen(function* () {
 
     const updateStatusAndReview = Effect.fnUntraced(
       function* (target: Target) {
-        const evaluation = yield* evaluateAndRecordDecision(target);
+        const evaluation = yield* evaluateAndReconcileApproval(target);
         if (Option.isSome(evaluation)) {
           yield* publishCheckIfChanged(target, evaluation.value);
           yield* queueStatusCommentIfChanged(
@@ -115,7 +116,7 @@ export const makePullRequest = Effect.gen(function* () {
         }
 
         const outcome = Option.flatMap(evaluation, ({ outcome }) => outcome);
-        yield* cancelReviewIfNotNeeded(target, outcome);
+        yield* cancelReviewUnlessAllowed(target, outcome);
         yield* startReviewIfReady(target, outcome, scheduleReviewDeadline);
 
         // Last, so that a tag we can't check never holds up an approval.
@@ -124,28 +125,20 @@ export const makePullRequest = Effect.gen(function* () {
       Effect.repeat({ while: ({ hasOpenedAppTag }) => hasOpenedAppTag }),
     );
 
-    const evaluateAndRecordDecision = Effect.fn(
-      "PullRequest.evaluateAndRecordDecision",
+    const evaluateAndReconcileApproval = Effect.fn(
+      "PullRequest.evaluateAndReconcileApproval",
     )(function* (target: Target) {
       const { repository, pullRequestNumber } = target;
-      const evaluation = yield* store.readHistory.pipe(
-        Effect.flatMap((history) =>
-          evaluatePullRequest(pullRequestNumber, history),
-        ),
+      const evaluation = yield* evaluateAndRecordDecision(
+        pullRequestNumber,
+      ).pipe(
+        Effect.flatMap((evaluated) => reconcileApproval(target, evaluated)),
         Effect.retry({
           while: ({ _tag }) => _tag === "PullRequestMoved",
           times: 3,
         }),
       );
       if (Option.isNone(evaluation)) return evaluation;
-
-      const { outcome } = evaluation.value;
-      if (Option.isSome(outcome)) {
-        yield* store.recordDecision(
-          outcome.value.facts,
-          outcome.value.decision,
-        );
-      }
 
       const { commit, check } = toCommitCheck(target, evaluation.value);
       const attributes = {
@@ -161,6 +154,31 @@ export const makePullRequest = Effect.gen(function* () {
       );
 
       return evaluation;
+    });
+
+    const evaluateAndRecordDecision = Effect.fn(
+      "PullRequest.evaluateAndRecordDecision",
+    )(function* (pullRequestNumber: number) {
+      const evaluated = yield* evaluatePullRequest(
+        pullRequestNumber,
+        yield* store.readHistory,
+      );
+      const outcome = Option.flatMap(
+        evaluated.evaluation,
+        ({ outcome }) => outcome,
+      );
+
+      if (Option.isSome(outcome)) {
+        yield* store.recordDecision(
+          outcome.value.facts,
+          outcome.value.decision,
+        );
+      }
+      if (Option.isSome(evaluated.withdrawal)) {
+        yield* store.recordWithdrawal(evaluated.withdrawal.value);
+      }
+
+      return evaluated;
     });
 
     /* Jobs */

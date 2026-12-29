@@ -1,5 +1,6 @@
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import { pipe } from "effect/Function";
 import * as HashMap from "effect/HashMap";
 import * as Match from "effect/Match";
@@ -33,8 +34,11 @@ export const gatherFacts = Effect.fn("gatherFacts")(function* (
     authors: findAuthors(comparison.commits, history),
     files: Array.map(files, toChangedFile),
     hasUnlistedFiles: files.length < pullRequest.changedFiles,
-    approvals: Array.map(standingApprovals(pullRequest.reviews), (review) =>
+    approvals: Array.map(standingApprovals(pullRequest.reviews, history), (review) =>
       toApproval(review, revision, history),
+    ),
+    isAppApprovalDismissed: Array.some(pullRequest.reviews, (review) =>
+      isOurApprovalDismissedByOthers(review, revision, history),
     ),
     reviews: history.reviews,
   } satisfies Facts;
@@ -108,7 +112,10 @@ const toChangedFile = (file: GitHubApi.ChangedFile): ChangedFile => ({
   lines: file.changes > 0 ? Option.some(file.changes) : Option.none(),
 });
 
-const standingApprovals = (reviews: ReadonlyArray<GitHubApi.Review>) =>
+const standingApprovals = (
+  reviews: ReadonlyArray<GitHubApi.Review>,
+  { withdrawnApprovals }: History,
+) =>
   pipe(
     reviews,
     Array.filter(({ state }) => state !== "COMMENTED" && state !== "PENDING"),
@@ -118,38 +125,58 @@ const standingApprovals = (reviews: ReadonlyArray<GitHubApi.Review>) =>
     HashMap.fromIterable,
     HashMap.toValues,
     Array.filter(({ state }) => state === "APPROVED"),
+    Array.filter(({ fullDatabaseId }) => !Array.contains(withdrawnApprovals, fullDatabaseId)),
   );
 
-const toApproval = (
-  {
-    fullDatabaseId: id,
-    author,
-    commit,
-    authorCanPushToRepository,
-  }: ReturnType<typeof standingApprovals>[number],
+const isOurApprovalDismissedByOthers = (
+  review: GitHubApi.Review,
   revision: Revision,
-  { events, approvals }: History,
+  history: History,
+) =>
+  review.viewerDidAuthor &&
+  review.state === "DISMISSED" &&
+  !Array.contains(history.withdrawnApprovals, review.fullDatabaseId) &&
+  Equal.equals(revisionWhenApproved(review, revision, history), revision);
+
+const toApproval = (
+  review: ReturnType<typeof standingApprovals>[number],
+  revision: Revision,
+  history: History,
 ): Approval => {
-  const given = Array.findFirst(approvals, (approval) => approval.id === id);
+  const { fullDatabaseId: id, author, authorCanPushToRepository, viewerDidAuthor } = review;
 
   return {
     id,
     login: loginOf(author),
     isBot: isBot(author),
+    isOurs: viewerDidAuthor,
     canWrite: !isBot(author) && authorCanPushToRepository,
-    revision: Option.match(given, {
-      onNone: () => revisionWhenApproved(id, commit?.oid, revision, events),
-      onSome: (approval) => approval.revision,
+    revision: revisionWhenApproved(review, revision, history),
+    rulesWhenGiven: Option.match(findGivenApproval(id, history), {
+      onNone: () => [],
+      onSome: ({ rules }) => rules,
     }),
-    rulesWhenGiven: Option.match(given, { onNone: () => [], onSome: ({ rules }) => rules }),
   };
 };
 
+const findGivenApproval = (reviewId: number, { approvals }: History) =>
+  Array.findFirst(approvals, ({ id }) => id === reviewId);
+
 const revisionWhenApproved = (
+  { fullDatabaseId, commit }: Pick<GitHubApi.Review, "fullDatabaseId" | "commit">,
+  current: Revision,
+  history: History,
+): Revision =>
+  Option.match(findGivenApproval(fullDatabaseId, history), {
+    onNone: () => guessRevisionWhenApproved(fullDatabaseId, commit?.oid, current, history),
+    onSome: ({ revision }) => revision,
+  });
+
+const guessRevisionWhenApproved = (
   reviewId: number,
   commit: string | undefined,
   current: Revision,
-  events: ReadonlyArray<HistoryEvent>,
+  { events }: History,
 ): Revision => {
   const submitted = Array.findFirst(
     events,

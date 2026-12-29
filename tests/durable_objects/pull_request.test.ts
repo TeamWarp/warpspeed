@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
 import { effect } from "../support/effect.ts";
-import { makeCommentPayload, type World } from "../support/fake_github.ts";
+import { makeCommentPayload, PERMISSIONS, type World } from "../support/fake_github.ts";
 import { makeWorld } from "../support/world.ts";
 
 const policyWith = (rules: string, mode = "enforce") => `
@@ -714,7 +714,7 @@ test(
     expect(github.checks()).toEqual([]);
     expect(pullRequests.pendingJobs()).toBe(1);
 
-    world.permissions = { contents: "read", checks: "write", statuses: "read" };
+    world.permissions = PERMISSIONS;
     yield* runJobs;
     expect(titleOn(github, "h1")).toBe(WAITING);
     expect(pullRequests.pendingJobs()).toBe(0);

@@ -9,8 +9,10 @@ import * as Struct from "effect/Struct";
 import {
   type Approval,
   type ChangedFile,
+  type Decision,
   decideApproval,
   type Facts,
+  shouldSubmitAppApproval,
 } from "../../src/policy/decide_approval.ts";
 import { parsePolicy } from "../../src/policy/schema.ts";
 import { TeamNotFound, Teams } from "../../src/policy/teams.ts";
@@ -45,11 +47,15 @@ const approval = (login: string, changes: Partial<Approval> = {}): Approval => (
   id: 1,
   login,
   isBot: false,
+  isOurs: false,
   canWrite: true,
   revision,
   rulesWhenGiven: [],
   ...changes,
 });
+
+const byApp = (changes: Partial<Approval> = {}) =>
+  approval("warpspeed[bot]", { isBot: true, isOurs: true, canWrite: false, ...changes });
 
 const smallChange: Facts = {
   revision,
@@ -60,6 +66,7 @@ const smallChange: Facts = {
   files: [changedFile("src/app.ts")],
   hasUnlistedFiles: false,
   approvals: [],
+  isAppApprovalDismissed: false,
   reviews: [],
 };
 
@@ -81,13 +88,15 @@ describe("approvals", () => {
     "one person who isn't an author is enough by default",
     effect(function* () {
       expect(yield* decisionFor([everyChange])).toEqual({
-        status: "waiting",
+        approvedByPeople: false,
+        appApproval: "waiting",
         requirements: [
           { rule: "Every change", from: "anyone", needed: 1, approvedBy: [], status: "waiting" },
         ],
       });
       expect(yield* decisionFor([everyChange], { approvals: [approval("ana")] })).toEqual({
-        status: "approved_by_people",
+        approvedByPeople: true,
+        appApproval: "waiting",
         requirements: [
           { rule: "Every change", from: "anyone", needed: 1, approvedBy: ["ana"], status: "met" },
         ],
@@ -104,12 +113,12 @@ describe("approvals", () => {
   ])(
     "don't count from %s",
     effect(function* (_, given) {
-      const { status } = yield* decisionFor([everyChange], {
+      const { approvedByPeople } = yield* decisionFor([everyChange], {
         authors: ["cleo"],
         approvals: [given],
       });
 
-      expect(status).toBe("waiting");
+      expect(approvedByPeople).toBe(false);
     }),
   );
 
@@ -124,8 +133,8 @@ describe("approvals", () => {
         approvals: [approval("ana"), approval("ben")],
       });
 
-      expect(sameTwice.status).toBe("waiting");
-      expect(different.status).toBe("approved_by_people");
+      expect(sameTwice.approvedByPeople).toBe(false);
+      expect(different.approvedByPeople).toBe(true);
     }),
   );
 
@@ -146,7 +155,7 @@ describe("approvals", () => {
         { rule: "Every change", status: "met" },
         { rule: "Payments", from: ["acme/payments"], status: "waiting" },
       ]);
-      expect(teammate.status).toBe("approved_by_people");
+      expect(teammate.approvedByPeople).toBe(true);
     }),
   );
 
@@ -203,12 +212,12 @@ describe("when too few approvers are left", () => {
   test(
     "the rule can't be met",
     effect(function* () {
-      const { status, requirements } = yield* decisionFor([owners], {
+      const { approvedByPeople, requirements } = yield* decisionFor([owners], {
         authors: ["ana", "ben"],
         approvals: [approval("cam")],
       });
 
-      expect(status).toBe("waiting");
+      expect(approvedByPeople).toBe(false);
       expect(requirements).toMatchObject([{ from: [], status: "unreachable" }]);
     }),
   );
@@ -216,12 +225,12 @@ describe("when too few approvers are left", () => {
   test(
     "a fallback lets anyone approve",
     effect(function* () {
-      const { status } = yield* decisionFor([ownersOrAnyone], {
+      const { approvedByPeople } = yield* decisionFor([ownersOrAnyone], {
         authors: ["ana", "ben"],
         approvals: [approval("cam")],
       });
 
-      expect(status).toBe("approved_by_people");
+      expect(approvedByPeople).toBe(true);
     }),
   );
 
@@ -238,12 +247,12 @@ describe("when too few approvers are left", () => {
         approvals: [approval("ben"), approval("cam")],
       });
 
-      expect(withoutBen.status).toBe("waiting");
+      expect(withoutBen.approvedByPeople).toBe(false);
       expect(withoutBen.requirements).toMatchObject([
         { from: ["ben"], needed: 1, status: "waiting" },
         { from: "anyone", needed: 2, status: "met" },
       ]);
-      expect(withBen.status).toBe("approved_by_people");
+      expect(withBen.approvedByPeople).toBe(true);
     }),
   );
 
@@ -253,8 +262,8 @@ describe("when too few approvers are left", () => {
       const owner = yield* decisionFor([ownersOrAnyone], { approvals: [approval("ana")] });
       const outsider = yield* decisionFor([ownersOrAnyone], { approvals: [approval("cam")] });
 
-      expect(owner.status).toBe("approved_by_people");
-      expect(outsider.status).toBe("waiting");
+      expect(owner.approvedByPeople).toBe(true);
+      expect(outsider.approvedByPeople).toBe(false);
     }),
   );
 });
@@ -267,12 +276,12 @@ describe("approvals of an earlier revision", () => {
   test(
     "count for rules that already applied",
     effect(function* () {
-      const { status } = yield* decisionFor([everyChange, payments], {
+      const { approvedByPeople } = yield* decisionFor([everyChange, payments], {
         files,
         approvals: [earlierApproval("pat", "Every change", "Payments")],
       });
 
-      expect(status).toBe("approved_by_people");
+      expect(approvedByPeople).toBe(true);
     }),
   );
 
@@ -291,14 +300,54 @@ describe("approvals of an earlier revision", () => {
     }),
   );
 
-  test(
-    "don't count for rules that dismiss them",
-    effect(function* () {
-      const { status } = yield* decisionFor([{ ...everyChange, dismiss_stale: true }], {
+  test.each<[string, object, boolean]>([
+    ["count when the rule doesn't say", {}, true],
+    ["count when the rule keeps every approval", { dismiss_stale: false }, true],
+    ["count when the rule only dismisses the App's", { dismiss_stale: { app: true } }, true],
+    ["don't count when the rule dismisses every approval", { dismiss_stale: true }, false],
+    [
+      "don't count when the rule only keeps the App's",
+      { dismiss_stale: { people: true, app: false } },
+      false,
+    ],
+  ])(
+    "%s",
+    effect(function* (_, setting, expected) {
+      const { approvedByPeople } = yield* decisionFor([{ ...everyChange, ...setting }], {
         approvals: [earlierApproval("ana", "Every change")],
       });
 
-      expect(status).toBe("waiting");
+      expect(approvedByPeople).toBe(expected);
+    }),
+  );
+
+  test(
+    "are judged by each rule's own setting",
+    effect(function* () {
+      const { requirements } = yield* decisionFor(
+        [everyChange, { ...payments, dismiss_stale: true }],
+        { files, approvals: [earlierApproval("pat", "Every change", "Payments")] },
+      );
+
+      expect(requirements).toMatchObject([
+        { rule: "Every change", status: "met" },
+        { rule: "Payments", status: "waiting" },
+      ]);
+    }),
+  );
+
+  test.each<[string, Partial<Approval>, Partial<Facts>]>([
+    ["became an author", {}, { authors: ["dev", "ana"] }],
+    ["lost write access", { canWrite: false }, {}],
+  ])(
+    "don't count once the person who gave them %s",
+    effect(function* (_, given, changes) {
+      const { approvedByPeople } = yield* decisionFor([everyChange], {
+        approvals: [{ ...earlierApproval("ana", "Every change"), ...given }],
+        ...changes,
+      });
+
+      expect(approvedByPeople).toBe(false);
     }),
   );
 
@@ -391,74 +440,320 @@ describe("conditions", () => {
   );
 });
 
-describe("the bot", () => {
+describe("the App", () => {
   test(
-    "approves a small change once its review passes",
+    "is due to approve a small change once its review passes",
     effect(function* () {
-      const { status } = yield* decisionFor([everyChange], { reviews: [passingReview] });
+      const { approvedByPeople, appApproval } = yield* decisionFor([everyChange], {
+        reviews: [passingReview],
+      });
 
-      expect(status).toBe("approved_by_bot");
+      expect(appApproval).toBe("due");
+      expect(approvedByPeople).toBe(false);
     }),
   );
 
   test(
-    "approves when a review errored and another one passed",
+    "is due to approve when a review errored and another one passed",
     effect(function* () {
-      const { status } = yield* decisionFor([everyChange], {
+      const { appApproval } = yield* decisionFor([everyChange], {
         reviews: [erroredReview, passingReview],
       });
 
-      expect(status).toBe("approved_by_bot");
+      expect(appApproval).toBe("due");
+    }),
+  );
+
+  test.each<[string, Partial<Facts>, Decision["appApproval"], boolean]>([
+    ["nothing is on GitHub yet", {}, "due", true],
+    ["it's a draft", { isDraft: true }, "due", false],
+    ["its approval is on GitHub", { approvals: [byApp()] }, "approved", false],
+    [
+      "its approval of an earlier revision is on GitHub",
+      { approvals: [byApp({ revision: earlierRevision })] },
+      "due",
+      true,
+    ],
+    ["someone dismissed its approval", { isAppApprovalDismissed: true }, "dismissed", false],
+  ])(
+    "only submits an approval that GitHub doesn't have and nobody dismissed: %s",
+    effect(function* (_, changes, expected, isSubmitted) {
+      const facts = { ...smallChange, reviews: [passingReview], ...changes };
+      const decision = yield* decisionFor([everyChange], facts);
+
+      expect(decision.appApproval).toBe(expected);
+      expect(shouldSubmitAppApproval(facts, decision)).toBe(isSubmitted);
     }),
   );
 
   test(
-    "leaves the approval to people who already gave it",
+    "stops counting its approval when a review rejects the same revision",
     effect(function* () {
-      const { status } = yield* decisionFor([everyChange], {
-        reviews: [passingReview],
-        approvals: [approval("ana")],
+      const { appApproval } = yield* decisionFor([everyChange], {
+        approvals: [byApp()],
+        reviews: [passingReview, rejectedReview],
       });
 
-      expect(status).toBe("approved_by_people");
+      expect(appApproval).toBe("ineligible");
     }),
   );
 
   const retargeted = { ...revision, base: "dev" };
 
-  test.each<[string, Partial<Facts>]>([
-    ["before a review", { reviews: [] }],
-    ["after a rejected review", { reviews: [rejectedReview] }],
-    ["after a review that errored", { reviews: [erroredReview] }],
-    ["when a review passes after one was rejected", { reviews: [rejectedReview, passingReview] }],
-    ["when a review is rejected after one passed", { reviews: [passingReview, rejectedReview] }],
-    ["when commits were pushed", { reviews: [{ revision: earlierRevision, outcome: "passed" }] }],
-    ["when the target branch changed", { reviews: [{ revision: retargeted, outcome: "passed" }] }],
-    ["when a rule doesn't allow it", { files: [changedFile("payments/refund.ts")] }],
+  test.each<[string, Decision["appApproval"], Partial<Facts>]>([
+    ["before a review", "waiting", { reviews: [] }],
+    ["after a review that errored", "waiting", { reviews: [erroredReview] }],
+    [
+      "when commits were pushed",
+      "waiting",
+      { reviews: [{ revision: earlierRevision, outcome: "passed" }] },
+    ],
+    [
+      "when the target branch changed",
+      "waiting",
+      { reviews: [{ revision: retargeted, outcome: "passed" }] },
+    ],
+    ["after a rejected review", "ineligible", { reviews: [rejectedReview] }],
+    [
+      "when a review passes after one was rejected",
+      "ineligible",
+      { reviews: [rejectedReview, passingReview] },
+    ],
+    [
+      "when a review is rejected after one passed",
+      "ineligible",
+      { reviews: [passingReview, rejectedReview] },
+    ],
+    ["when a rule doesn't allow it", "ineligible", { files: [changedFile("payments/refund.ts")] }],
     [
       "when the change is too large",
+      "ineligible",
       { files: [changedFile("src/app.ts", { lines: Option.some(251) })] },
     ],
     [
       "when it can't count the lines",
+      "ineligible",
       { files: [changedFile("src/logo.png", { lines: Option.none() })] },
     ],
     [
       "when the review skipped a file",
+      "ineligible",
       { files: [changedFile("src/app.ts"), changedFile("bun.lock")] },
     ],
-    ["when the policy changes", { files: [changedFile("warpspeed.yml")] }],
-    ["when GitHub didn't list every file", { hasUnlistedFiles: true }],
-    ["when it comes from a fork", { isFork: true }],
+    ["when the policy changes", "ineligible", { files: [changedFile("warpspeed.yml")] }],
+    ["when GitHub didn't list every file", "ineligible", { hasUnlistedFiles: true }],
+    ["when it comes from a fork", "ineligible", { isFork: true }],
   ])(
     "doesn't approve %s",
-    effect(function* (_, changes) {
-      const { status } = yield* decisionFor([everyChange, payments], {
+    effect(function* (_, expected, changes) {
+      const { approvedByPeople, appApproval } = yield* decisionFor([everyChange, payments], {
         reviews: [passingReview],
         ...changes,
       });
 
-      expect(status).toBe("waiting");
+      expect(appApproval).toBe(expected);
+      expect(approvedByPeople).toBe(false);
+    }),
+  );
+});
+
+describe("people and the App", () => {
+  const large = { files: [changedFile("src/app.ts", { lines: Option.some(251) })] };
+  const byAna = { approvals: [approval("ana")] };
+  const reviewed = { reviews: [passingReview] };
+
+  test.each<[string, Partial<Facts>, Omit<Decision, "requirements">]>([
+    [
+      "both approve",
+      { approvals: [approval("ana"), byApp()], ...reviewed },
+      { approvedByPeople: true, appApproval: "approved" },
+    ],
+    [
+      "only people approve what the App may not",
+      { ...byAna, ...reviewed, ...large },
+      { approvedByPeople: true, appApproval: "ineligible" },
+    ],
+    [
+      "only people approve before a review",
+      byAna,
+      { approvedByPeople: true, appApproval: "waiting" },
+    ],
+    [
+      "only people approve after a rejection",
+      { ...byAna, reviews: [rejectedReview] },
+      { approvedByPeople: true, appApproval: "ineligible" },
+    ],
+    [
+      "the App still approves after people did",
+      { ...byAna, ...reviewed },
+      { approvedByPeople: true, appApproval: "due" },
+    ],
+    [
+      "only the App approves",
+      { approvals: [byApp()], ...reviewed },
+      { approvedByPeople: false, appApproval: "approved" },
+    ],
+    [
+      "neither approves what the App may not",
+      { ...reviewed, ...large },
+      { approvedByPeople: false, appApproval: "ineligible" },
+    ],
+    ["neither approves yet", {}, { approvedByPeople: false, appApproval: "waiting" }],
+  ])(
+    "are decided separately: %s",
+    effect(function* (_, changes, expected) {
+      expect(yield* decisionFor([everyChange], changes)).toMatchObject(expected);
+    }),
+  );
+
+  test(
+    "don't fill in for each other",
+    effect(function* () {
+      const { approvedByPeople, requirements } = yield* decisionFor([everyChange], {
+        ...reviewed,
+        approvals: [byApp()],
+      });
+
+      expect(approvedByPeople).toBe(false);
+      expect(requirements).toMatchObject([{ approvedBy: [], status: "waiting" }]);
+    }),
+  );
+
+  const limitedToUnknownTeam = {
+    ...everyChange,
+    auto_approve: { opened_by: ["acme/unknown"] },
+  };
+
+  test(
+    "are held up by a missing team that only the App needs until people approve",
+    effect(function* () {
+      const error = yield* Effect.flip(decisionFor([limitedToUnknownTeam]));
+      const decision = yield* decisionFor([limitedToUnknownTeam], byAna);
+
+      expect(error).toEqual(new TeamNotFound({ team: "acme/unknown" }));
+      expect(decision).toMatchObject({ approvedByPeople: true, appApproval: "ineligible" });
+    }),
+  );
+});
+
+describe("the App's approval of an earlier revision", () => {
+  const keepsApp = { ...everyChange, dismiss_stale: false };
+  const docs = { name: "Docs", paths: ["docs/**"], auto_approve: { max_lines: 250 } };
+  const appApprovalOf = (...rulesWhenGiven: ReadonlyArray<string>) =>
+    byApp({ revision: earlierRevision, rulesWhenGiven });
+  const approvedEarlier = { approvals: [appApprovalOf("Every change")] };
+
+  test.each<[string, object, Decision["appApproval"]]>([
+    ["is dismissed when the rule doesn't say", {}, "waiting"],
+    ["is dismissed when the rule dismisses every approval", { dismiss_stale: true }, "waiting"],
+    [
+      "is dismissed when the rule only keeps people's",
+      { dismiss_stale: { people: false, app: true } },
+      "waiting",
+    ],
+    ["is kept when the rule keeps every approval", { dismiss_stale: false }, "retained"],
+    [
+      "is kept when the rule only dismisses people's",
+      { dismiss_stale: { people: true, app: false } },
+      "retained",
+    ],
+  ])(
+    "%s",
+    effect(function* (_, setting, expected) {
+      const { appApproval } = yield* decisionFor([{ ...everyChange, ...setting }], approvedEarlier);
+
+      expect(appApproval).toBe(expected);
+    }),
+  );
+
+  test.each<[string, Partial<Facts>]>([
+    ["a small follow-up", { files: [changedFile("src/app.ts"), changedFile("src/b.ts")] }],
+    ["a restack", { revision: { ...revision, mergeBase: "m2" } }],
+    ["a new target branch", { revision: { ...revision, base: "release" } }],
+    ["a review that errored", { reviews: [erroredReview] }],
+    [
+      "a rejection from before it was given",
+      { reviews: [{ ...rejectedReview, revision: { ...revision, head: "h0" } }] },
+    ],
+  ])(
+    "survives %s",
+    effect(function* (_, changes) {
+      const { appApproval } = yield* decisionFor([keepsApp], { ...approvedEarlier, ...changes });
+
+      expect(appApproval).toBe("retained");
+    }),
+  );
+
+  test.each<[string, Partial<Facts>]>([
+    ["the change grows too large", { files: [changedFile("a.ts", { lines: Option.some(300) })] }],
+    ["a rule that needs a person starts applying", { files: [changedFile("payments/a.ts")] }],
+    ["the policy changes", { files: [changedFile("warpspeed.yml")] }],
+    ["the review would skip a file", { files: [changedFile("bun.lock")] }],
+    ["GitHub doesn't list every file", { hasUnlistedFiles: true }],
+    ["a review rejects the new revision", { reviews: [rejectedReview] }],
+  ])(
+    "ends when %s",
+    effect(function* (_, changes) {
+      const { appApproval } = yield* decisionFor([keepsApp, payments], {
+        ...approvedEarlier,
+        ...changes,
+      });
+
+      expect(appApproval).toBe("ineligible");
+    }),
+  );
+
+  test(
+    "ends when someone it may not approve for joins in",
+    effect(function* () {
+      const onlyDev = { ...keepsApp, auto_approve: { only_authors: ["dev"] } };
+      const alone = yield* decisionFor([onlyDev], approvedEarlier);
+      const joined = yield* decisionFor([onlyDev], { ...approvedEarlier, authors: ["dev", "ana"] });
+
+      expect(alone.appApproval).toBe("retained");
+      expect(joined.appApproval).toBe("ineligible");
+    }),
+  );
+
+  test.each<[string, object, ReadonlyArray<string>, Decision["appApproval"]]>([
+    ["is kept when all of them keep it", { dismiss_stale: false }, ["Docs"], "retained"],
+    ["is dismissed when one of them dismisses it", {}, ["Docs"], "waiting"],
+    ["is dismissed when one of them is new", { dismiss_stale: false }, [], "waiting"],
+  ])(
+    "under several rules, %s",
+    effect(function* (_, setting, alsoGivenFor, expected) {
+      const { appApproval } = yield* decisionFor([keepsApp, { ...docs, ...setting }], {
+        files: [changedFile("docs/a.md")],
+        approvals: [appApprovalOf("Every change", ...alsoGivenFor)],
+      });
+
+      expect(appApproval).toBe(expected);
+    }),
+  );
+
+  test(
+    "keeps counting until a pass of the new revision is approved too",
+    effect(function* () {
+      const facts = { ...smallChange, ...approvedEarlier, reviews: [passingReview] };
+      const decision = yield* decisionFor([keepsApp], facts);
+      const beforePassing = yield* decisionFor([keepsApp], approvedEarlier);
+
+      expect(decision.appApproval).toBe("retained");
+      expect(shouldSubmitAppApproval(facts, decision)).toBe(true);
+      expect(shouldSubmitAppApproval({ ...smallChange, ...approvedEarlier }, beforePassing)).toBe(
+        false,
+      );
+    }),
+  );
+
+  test(
+    "isn't mistaken for another bot's",
+    effect(function* () {
+      const { appApproval } = yield* decisionFor([keepsApp], {
+        approvals: [{ ...appApprovalOf("Every change"), isOurs: false }],
+      });
+
+      expect(appApproval).toBe("waiting");
     }),
   );
 });
@@ -507,9 +802,9 @@ describe("changed files", () => {
   test(
     "need a person when there are none",
     effect(function* () {
-      const { status } = yield* decisionFor([everyChange], { files: [], reviews: [passingReview] });
+      const decision = yield* decisionFor([everyChange], { files: [], reviews: [passingReview] });
 
-      expect(status).toBe("waiting");
+      expect(decision).toMatchObject({ approvedByPeople: false, appApproval: "ineligible" });
     }),
   );
 

@@ -60,7 +60,7 @@ rules:
           paths: ["**"],
           auto_approve: { max_lines: 250 },
           approvals: 1,
-          dismiss_stale: false,
+          dismiss_stale: { people: false, app: true },
         },
         {
           name: "Payments needs two people from the team",
@@ -69,7 +69,7 @@ rules:
           approvals: 2,
           approvers: ["acme/payments", "ana"],
           fallback: "anyone",
-          dismiss_stale: true,
+          dismiss_stale: { people: true, app: true },
         },
       ],
     });
@@ -88,8 +88,31 @@ test(
       ignore_checks: [],
     });
     expect(policy.rules).toEqual([
-      { name: "Default", paths: ["**"], approvals: 1, dismiss_stale: false },
+      {
+        name: "Default",
+        paths: ["**"],
+        approvals: 1,
+        dismiss_stale: { people: false, app: true },
+      },
     ]);
+  }),
+);
+
+test.each([
+  ["true", { people: true, app: true }],
+  ["false", { people: false, app: false }],
+  ["{ people: false, app: true }", { people: false, app: true }],
+  ["{ people: true, app: false }", { people: true, app: false }],
+  ["{ people: true }", { people: true, app: true }],
+  ["{ app: false }", { people: false, app: false }],
+])(
+  "reads dismiss_stale: %s",
+  effect(function* (setting, expected) {
+    const policy = yield* parsePolicy(
+      withRule(`{ name: A, paths: ["**"], dismiss_stale: ${setting} }`),
+    );
+
+    expect(policy.rules[0].dismiss_stale).toEqual(expected);
   }),
 );
 
@@ -106,6 +129,22 @@ describe("refuses", () => {
     ["an @ in a name", '{ name: A, paths: ["**"], approvers: ["@ana"] }', "Use a username"],
     ["a bot approver", '{ name: A, paths: ["**"], approvers: ["ci[bot]"] }', "Use a username"],
     ["a nested team", '{ name: A, paths: ["**"], approvers: [acme/a/b] }', "Use a username"],
+    [
+      "a word instead of true or false",
+      '{ name: A, paths: ["**"], dismiss_stale: always }',
+      '["rules"][0]["dismiss_stale"]',
+    ],
+    [
+      "a misspelled kind of approval",
+      '{ name: A, paths: ["**"], dismiss_stale: { peple: true } }',
+      '["rules"][0]["dismiss_stale"]["peple"]',
+    ],
+    [
+      "a kind of approval that isn't true or false",
+      '{ name: A, paths: ["**"], dismiss_stale: { app: never } }',
+      '["rules"][0]["dismiss_stale"]["app"]',
+    ],
+    ["an empty dismiss_stale", '{ name: A, paths: ["**"], dismiss_stale: }', '["dismiss_stale"]'],
     ["an @ in a condition", '{ name: A, paths: ["**"], if: { opened_by: ["@ana"] } }', "or a bot"],
   ])(
     "%s",

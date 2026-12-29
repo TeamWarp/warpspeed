@@ -23,7 +23,7 @@ export const startReviewIfReady = Effect.fnUntraced(function* (
   yield* ReviewWorkflow.execute(request, { discard: true });
 });
 
-export const cancelReviewIfNotNeeded = Effect.fnUntraced(function* (
+export const cancelReviewUnlessAllowed = Effect.fnUntraced(function* (
   { queuedCommit }: Target,
   outcome: Evaluation["outcome"],
 ) {
@@ -31,7 +31,7 @@ export const cancelReviewIfNotNeeded = Effect.fnUntraced(function* (
   const request = yield* store.transaction(
     Effect.gen(function* () {
       const saved = yield* store.findReview;
-      if (queuedCommit || saved?.outcome !== null || isReviewNeeded(saved.request, outcome)) {
+      if (queuedCommit || saved?.outcome !== null || isReviewStillAllowed(saved.request, outcome)) {
         return null;
       }
 
@@ -127,8 +127,8 @@ const terminateWorkflow = Effect.fnUntraced(function* (request: ReviewRequest) {
   yield* engine.interruptUnsafe(ReviewWorkflow, executionId);
 });
 
-const isReviewNeeded = ({ revision }: ReviewRequest, outcome: Evaluation["outcome"]) =>
+const isReviewStillAllowed = ({ revision }: ReviewRequest, outcome: Evaluation["outcome"]) =>
   Option.exists(
     outcome,
-    ({ needsReview, facts }) => needsReview && Equal.equals(facts.revision, revision),
+    ({ isReviewAllowed, facts }) => isReviewAllowed && Equal.equals(facts.revision, revision),
   );

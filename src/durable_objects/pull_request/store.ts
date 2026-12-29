@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
+import type { Withdrawal } from "../../evaluation/evaluate_pull_request.ts";
 import {
   type FindingComment,
   type GivenApproval,
@@ -21,6 +22,7 @@ import type { ReviewReport } from "../../workflow/report.ts";
 const LATEST_REVIEW = "latest-review";
 const EARLIER_REVIEW = "earlier-review:";
 const FINDING_COMMENTS = "finding-comments:";
+const WITHDRAWN_APPROVAL = "withdrawn-approval:";
 
 export const makeStore = Effect.gen(function* () {
   const { storage } = yield* Cloudflare.DurableObjectState;
@@ -33,19 +35,22 @@ export const makeStore = Effect.gen(function* () {
         events: storage.list<WebhookEvent>({ prefix: "event:" }),
         authors: storage.get<ReadonlyArray<string>>("authors"),
         approvals: storage.list<GivenApproval>({ prefix: "approval:" }),
+        withdrawnApprovals: storage.list<number>({ prefix: WITHDRAWN_APPROVAL }),
         earlierReviews: storage.list<SavedReview>({ prefix: EARLIER_REVIEW }),
         latestReview: findReview,
         findingComments: storage.list<ReadonlyArray<FindingComment>>({ prefix: FINDING_COMMENTS }),
       },
       { concurrency: "unbounded" },
     );
-    const { events, authors, approvals, earlierReviews, latestReview, findingComments } = saved;
+    const { events, authors, approvals, withdrawnApprovals } = saved;
+    const { earlierReviews, latestReview, findingComments } = saved;
     const savedReviews = [...earlierReviews.values(), ...Array.fromNullishOr(latestReview)];
 
     return {
       events: Array.filter(Array.fromIterable(events.values()), isHistoryEvent),
       authors: authors ?? [],
       approvals: Array.fromIterable(approvals.values()),
+      withdrawnApprovals: Array.fromIterable(withdrawnApprovals.values()),
       reviews: Array.getSomes(Array.map(savedReviews, toFinishedReview)),
       reportedReviews: Array.getSomes(
         Array.map(savedReviews, (review) =>
@@ -60,18 +65,28 @@ export const makeStore = Effect.gen(function* () {
   });
 
   const recordDecision = Effect.fnUntraced(function* (facts: Facts, decision: Decision) {
-    const rules = Array.map(decision.requirements, ({ rule }) => rule);
     const current = Array.filter(facts.approvals, ({ revision }) =>
       Equal.equals(revision, facts.revision),
     );
 
     const saveAuthors = storage.put("authors", facts.authors);
-    const saveApprovals = Array.map(current, ({ id, revision }) =>
-      storage.put<GivenApproval>(`approval:${id}`, { id, revision, rules }),
-    );
+    const saveApprovals = Array.map(current, ({ id }) => recordApproval(id, facts, decision));
 
     yield* Effect.all([saveAuthors, ...saveApprovals], { concurrency: "unbounded", discard: true });
   });
+
+  const recordApproval = (id: number, { revision }: Facts, { requirements }: Decision) => {
+    const rules = Array.map(requirements, ({ rule }) => rule);
+
+    return storage.put<GivenApproval>(`approval:${id}`, { id, revision, rules });
+  };
+
+  const recordWithdrawal = ({ approvals }: Withdrawal) =>
+    Effect.forEach(
+      approvals,
+      ({ fullDatabaseId: id }) => storage.put(`${WITHDRAWN_APPROVAL}${id}`, id),
+      { concurrency: "unbounded", discard: true },
+    );
 
   const findCheck = (commit: string) => storage.get<PublishedCheck>(`check:${commit}`);
 
@@ -94,8 +109,7 @@ export const makeStore = Effect.gen(function* () {
   const recordFindingComments = (reviewId: string, comments: ReadonlyArray<FindingComment>) =>
     storage.put(`${FINDING_COMMENTS}${reviewId}`, comments);
 
-  const recordAppTag = (appTag: SavedAppTag) =>
-    storage.put(`app-tag:${appTag.commentId}`, appTag);
+  const recordAppTag = (appTag: SavedAppTag) => storage.put(`app-tag:${appTag.commentId}`, appTag);
 
   const recordAppTagUnlessSeen = Effect.fnUntraced(function* (appTag: AppTag) {
     const seen = yield* storage.get<SavedAppTag>(`app-tag:${appTag.commentId}`);
@@ -124,6 +138,8 @@ export const makeStore = Effect.gen(function* () {
     recordEvent,
     readHistory,
     recordDecision,
+    recordApproval,
+    recordWithdrawal,
     findCheck,
     recordCheck,
     findStatusComment,

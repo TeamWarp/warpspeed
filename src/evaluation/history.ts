@@ -23,6 +23,7 @@ export interface History {
   readonly events: ReadonlyArray<HistoryEvent>;
   readonly authors: ReadonlyArray<string>;
   readonly approvals: ReadonlyArray<GivenApproval>;
+  readonly withdrawnApprovals: ReadonlyArray<number>;
   readonly reviews: ReadonlyArray<Review>;
   readonly reportedReviews: ReadonlyArray<ReportedReview>;
   readonly hasOpenAppTag: boolean;

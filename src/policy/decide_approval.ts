@@ -18,14 +18,14 @@ const POLICY_FILE_RULE: Rule = {
   name: `Changes to ${POLICY_PATH} need a person`,
   paths: [POLICY_PATH],
   approvals: 1,
-  dismiss_stale: true,
+  dismiss_stale: { people: true, app: true },
 };
 
 const UNCOVERED_FILES_RULE: Rule = {
   name: "Files that no rule covers need a person",
   paths: ["**"],
   approvals: 1,
-  dismiss_stale: false,
+  dismiss_stale: { people: false, app: true },
 };
 
 export const decideApproval = Effect.fn("decideApproval")(function* (
@@ -37,24 +37,54 @@ export const decideApproval = Effect.fn("decideApproval")(function* (
     yield* forEachInParallel(rules, (rule) => requirementsOf(rule, facts)),
   );
 
-  if (Array.every(requirements, ({ status }) => status === "met")) {
-    return { status: "approved_by_people", requirements };
-  }
+  const approvedByPeople = Array.every(requirements, ({ status }) => status === "met");
+  const appApproval = yield* decideAppApproval(policy, facts, rules).pipe(
+    Effect.catchTag("TeamNotFound", (error) =>
+      approvedByPeople ? Effect.succeed("ineligible" as const) : Effect.fail(error),
+    ),
+  );
 
-  const isApprovedByBot = hasPassingReview(facts) && (yield* botMayApprove(policy, facts, rules));
-  return { status: isApprovedByBot ? "approved_by_bot" : "waiting", requirements };
+  return { approvedByPeople, appApproval, requirements };
 });
 
-export const qualifiesForAutomaticReview = Effect.fn("qualifiesForAutomaticReview")(function* (
+export const isPullRequestApproved = (decision: Decision) =>
+  decision.approvedByPeople || isApprovedByApp(decision);
+
+export const isApprovedByApp = ({ appApproval }: Decision) =>
+  appApproval === "approved" || appApproval === "retained";
+
+export const shouldSubmitAppApproval = (facts: Facts, { appApproval }: Decision) => {
+  if (facts.isDraft) return false;
+
+  return appApproval === "due" || (appApproval === "retained" && hasReviewThat("passed", facts));
+};
+
+export const qualifiesForAutomaticReview = (
   policy: Policy,
   facts: Facts,
-) {
-  if (!wantsAutomaticReview(policy, facts)) return false;
+  { appApproval }: Decision,
+) => appApproval !== "ineligible" && wantsAutomaticReview(policy, facts);
 
-  return yield* botMayApprove(policy, facts, yield* applicableRules(policy, facts));
-});
+export const findAppApproval = ({ approvals }: Facts) =>
+  Array.findFirst(approvals, ({ isOurs }) => isOurs);
 
 /* Helpers */
+
+const decideAppApproval = Effect.fnUntraced(function* (
+  policy: Policy,
+  facts: Facts,
+  rules: ReadonlyArray<Rule>,
+): Effect.fn.Return<Decision["appApproval"], TeamNotFound | GitHubError, Teams> {
+  if (hasReviewThat("rejected", facts)) return "ineligible";
+  if (!(yield* appMayApprove(policy, facts, rules))) return "ineligible";
+
+  const hasPassed = hasReviewThat("passed", facts);
+  if (hasPassed && isRevisionApprovedByApp(facts)) return "approved";
+  if (canRetainAppApproval(facts, rules)) return "retained";
+  if (!hasPassed) return "waiting";
+
+  return facts.isAppApprovalDismissed ? "dismissed" : "due";
+});
 
 const wantsAutomaticReview = ({ review_policy }: Policy, facts: Facts) => {
   if (review_policy.run === "manual" || isRevisionReviewed(facts)) return false;
@@ -148,7 +178,7 @@ const loginsThatApproved = (rule: Rule, facts: Facts) => {
     !isBot && canWrite && !includesLogin(authors, login);
   const stillCounts = ({ revision, rulesWhenGiven }: Approval) =>
     Equal.equals(revision, facts.revision) ||
-    (!rule.dismiss_stale && Array.contains(rulesWhenGiven, rule.name));
+    (!rule.dismiss_stale.people && Array.contains(rulesWhenGiven, rule.name));
 
   return pipe(
     facts.approvals,
@@ -159,7 +189,18 @@ const loginsThatApproved = (rule: Rule, facts: Facts) => {
   );
 };
 
-const botMayApprove = Effect.fnUntraced(function* (
+const isRevisionApprovedByApp = (facts: Facts) =>
+  Option.exists(findAppApproval(facts), ({ revision }) => Equal.equals(revision, facts.revision));
+
+const canRetainAppApproval = (facts: Facts, rules: ReadonlyArray<Rule>) =>
+  Option.exists(findAppApproval(facts), ({ rulesWhenGiven }) =>
+    Array.every(
+      rules,
+      ({ name, dismiss_stale }) => !dismiss_stale.app && Array.contains(rulesWhenGiven, name),
+    ),
+  );
+
+const appMayApprove = Effect.fnUntraced(function* (
   policy: Policy,
   facts: Facts,
   rules: ReadonlyArray<Rule>,
@@ -171,11 +212,8 @@ const botMayApprove = Effect.fnUntraced(function* (
   return !facts.isFork && !reviewSkipsFiles(policy, facts) && Boolean.every(rulesAllowIt);
 });
 
-const hasPassingReview = (facts: Facts) => {
-  const outcomes = Array.map(reviewsOfRevision(facts), Struct.get("outcome"));
-
-  return Array.contains(outcomes, "passed") && !Array.contains(outcomes, "rejected");
-};
+const hasReviewThat = (outcome: Review["outcome"], facts: Facts) =>
+  Array.some(reviewsOfRevision(facts), (review) => review.outcome === outcome);
 
 const isRevisionReviewed = (facts: Facts) =>
   Array.isReadonlyArrayNonEmpty(reviewsOfRevision(facts));
@@ -248,6 +286,7 @@ const Approval = Schema.Struct({
   id: Schema.Int,
   login: Schema.String,
   isBot: Schema.Boolean,
+  isOurs: Schema.Boolean,
   canWrite: Schema.Boolean,
   revision: Revision,
   rulesWhenGiven: Schema.Array(Schema.String),
@@ -267,6 +306,7 @@ export const Facts = Schema.Struct({
   files: Schema.Array(ChangedFile),
   hasUnlistedFiles: Schema.Boolean,
   approvals: Schema.Array(Approval),
+  isAppApprovalDismissed: Schema.Boolean,
   reviews: Schema.Array(Review),
 });
 
@@ -279,7 +319,15 @@ const Requirement = Schema.Struct({
 });
 
 export const Decision = Schema.Struct({
-  status: Schema.Literals(["approved_by_people", "approved_by_bot", "waiting"]),
+  approvedByPeople: Schema.Boolean,
+  appApproval: Schema.Literals([
+    "approved",
+    "retained",
+    "due",
+    "dismissed",
+    "waiting",
+    "ineligible",
+  ]),
   requirements: Schema.Array(Requirement),
 });
 

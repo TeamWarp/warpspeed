@@ -64,11 +64,20 @@ It also needs the organization permission Members (read), to look up teams.
 
 When you add a permission, GitHub emails the organization's owners. It doesn't take effect until one of them approves it.
 
-The App doesn't submit approvals yet, so it only approves through its check.
-
 Run `bun lint` to find problems in the code and `bun fmt` to format it.
 
 This project was created using `bun init` in bun v1.5.0. [Bun](https://bun.com) is a fast all-in-one JavaScript runtime.
+
+## When the App approves
+
+With `mode: enforce`, the App approves a pull request once its review passes and every rule that applies has `auto_approve`. Its check only passes once GitHub has that approval, unless people already approved.
+
+- After a push, `dismiss_stale` decides which earlier approvals still count. Use `true` for none, `false` for all, or `{ people: false, app: true }` to choose separately. That last one is the default.
+- The App only dismisses its own approvals, never anyone else's.
+- If someone dismisses the App's approval, it doesn't approve that commit again. A new commit starts over.
+- It waits with drafts until they're ready.
+
+Switching to `mode: observe` leaves the approvals the App already gave, so dismiss those first. Removing `warpspeed.yml` does dismiss them, but only once something happens on each pull request.
 
 ## Asking for a review
 

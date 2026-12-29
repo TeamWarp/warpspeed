@@ -5,17 +5,20 @@ import type { ReviewOutcome } from "../../src/workflow/index.ts";
 import { ReviewStopped } from "../../src/durable_objects/review_runner/index.ts";
 import { UnfinishedReview } from "../../src/workflow/report.ts";
 import { effect, effectAt, errorsReportedDuring, logsDuring } from "../support/effect.ts";
-import type { World } from "../support/fake_github.ts";
+import { APP_SLUG, makeCommentPayload, type World } from "../support/fake_github.ts";
 import { provideRuntime } from "../support/in_memory.ts";
 import { reportThat, usage } from "../support/reports.ts";
 import { makeWorld, type ReviewerAnswer } from "../support/world.ts";
 
-const policyWith = ({ mode = "enforce", run = "every_push" } = {}) => `
+const policyWith = ({ mode = "enforce", run = "every_push", dismissesApp = true } = {}) => `
 version: 1
 mode: ${mode}
 review_policy: { run: ${run} }
 rules:
-  - { name: Every change, paths: ["**"], auto_approve: { max_lines: 250 } }
+  - name: Every change
+    paths: ["**"]
+    auto_approve: { max_lines: 250 }
+    dismiss_stale: { app: ${dismissesApp} }
   - { name: Payments, paths: ["payments/**"], approvers: [acme/payments] }
 `;
 
@@ -56,10 +59,7 @@ const makeReviewWorld = Effect.fnUntraced(function* (changes: Partial<World> = {
     yield* sendWebhook("check_suite", { check_suite: { head_sha: world.head } });
     yield* pullRequests.runJobs;
   });
-  const answerReview = Effect.fnUntraced(function* (
-    commit: string,
-    verdict: ReviewerAnswer,
-  ) {
+  const answerReview = Effect.fnUntraced(function* (commit: string, verdict: ReviewerAnswer) {
     yield* finishReview(commit, verdict);
     yield* pullRequests.runJobs;
   });
@@ -200,7 +200,7 @@ describe("a running review", () => {
     ["the target branch changes", { base: "release" }],
     ["the pull request is closed", { state: "closed" }],
     ["it goes back to draft", { draft: true }],
-    ["people approve it", { reviews: [{ id: 1, login: "ana" }] }],
+    ["a rule starts to need a person", { files: [{ filename: "payments/refund.ts" }] }],
     ["the policy stops asking for reviews", { policy: policyWith({ run: "manual" }) }],
     ["the policy is removed", { policy: undefined }],
   ])(
@@ -230,6 +230,49 @@ describe("a running review", () => {
 
       expect(stoppedCommits()).toEqual([]);
       expect(titleOn("h1")).toBe(APPROVED);
+    }),
+  );
+
+  test(
+    "keeps going when people approve it, and its result still counts",
+    effect(function* () {
+      const { github, reviewedCommits, stoppedCommits, titleOn, ...actions } =
+        yield* makeReviewWorld();
+      yield* actions.pushCommit("h1");
+      yield* actions.updatePullRequest({ reviews: [{ id: 1, login: "ana" }] });
+      expect(stoppedCommits()).toEqual([]);
+      expect(titleOn("h1")).toBe(APPROVED);
+
+      yield* actions.answerReview("h1", passes);
+      expect(reviewedCommits()).toEqual(["h1"]);
+      expect(github.checks().at(-1)?.summary).toStartWith("The review of `h1` passed.");
+    }),
+  );
+
+  test(
+    "can't undo what people approved",
+    effect(function* () {
+      const { titleOn, pushCommit, updatePullRequest, answerReview } = yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* updatePullRequest({ reviews: [{ id: 1, login: "ana" }] });
+      yield* answerReview("h1", rejects);
+
+      expect(titleOn("h1")).toBe(APPROVED);
+    }),
+  );
+
+  test(
+    "isn't replaced when people already approved and a newer commit is pushed",
+    effect(function* () {
+      const { reviewedCommits, stoppedCommits, titleOn, pushCommit, updatePullRequest } =
+        yield* makeReviewWorld();
+      yield* pushCommit("h1");
+      yield* updatePullRequest({ reviews: [{ id: 1, login: "ana", commit: "h1" }] });
+      yield* pushCommit("h2");
+
+      expect(stoppedCommits()).toEqual(["h1"]);
+      expect(reviewedCommits()).toEqual(["h1"]);
+      expect(titleOn("h2")).toBe(APPROVED);
     }),
   );
 
@@ -406,6 +449,104 @@ describe("a review that takes too long", () => {
       yield* finishCi();
 
       expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(40)]);
+    }),
+  );
+});
+
+describe("the App's approval after a push", () => {
+  const approvedByApp = { reviews: [{ id: 1, login: `${APP_SLUG}[bot]`, commit: "h1" }] };
+  const makeApprovedWorld = Effect.fnUntraced(function* (
+    settings: Parameters<typeof policyWith>[0],
+  ) {
+    const reviewWorld = yield* makeReviewWorld({ policy: policyWith(settings) });
+    const { github, pullRequests, pushCommit, sendWebhook, answerReview } = reviewWorld;
+    yield* pushCommit("h1");
+    if (settings?.run === "manual") {
+      yield* sendWebhook("issue_comment", {
+        action: "created",
+        issue: { number: 1, pull_request: {} },
+        comment: makeCommentPayload(),
+      });
+      yield* pullRequests.runJobs;
+    }
+    yield* answerReview("h1", passes);
+    expect(github.world.reviews).toEqual(approvedByApp.reviews);
+
+    return reviewWorld;
+  });
+
+  test.each<[string, boolean, string, ReadonlyArray<string>]>([
+    ["every_push", true, REVIEWING, ["h1", "h2"]],
+    ["every_push", false, APPROVED, ["h1", "h2"]],
+    ["once", true, WAITING, ["h1"]],
+    ["once", false, APPROVED, ["h1"]],
+    ["manual", true, WAITING, ["h1"]],
+    ["manual", false, APPROVED, ["h1"]],
+  ])(
+    "depends on dismiss_stale and not on when reviews run: %s, app: %p",
+    effect(function* (run, dismissesApp, title, reviewed) {
+      const { reviewedCommits, titleOn, pushCommit } = yield* makeApprovedWorld({
+        run,
+        dismissesApp,
+      });
+      yield* pushCommit("h2");
+
+      expect(titleOn("h2")).toBe(title);
+      expect(reviewedCommits()).toEqual([...reviewed]);
+    }),
+  );
+
+  test(
+    "is kept and names the commit it was given for, until a review rejects the new one",
+    effect(function* () {
+      const { github, titleOn, pushCommit, answerReview } = yield* makeApprovedWorld({
+        dismissesApp: false,
+      });
+      yield* pushCommit("h2");
+      expect(titleOn("h2")).toBe(APPROVED);
+      expect(github.checks().at(-1)?.summary).toStartWith(
+        "The App's approval of `h1` still counts.\n\nA review of `h2` is running.",
+      );
+
+      yield* answerReview("h2", rejects);
+      expect(titleOn("h2")).toBe(WAITING);
+    }),
+  );
+
+  test.each<[string, Partial<World>, string]>([
+    [
+      "GitHub dismissed it",
+      { reviews: [{ ...approvedByApp.reviews[0]!, state: "DISMISSED" }] },
+      WAITING,
+    ],
+    ["the change grew too large", { files: [{ filename: "a.ts", changes: 300 }] }, WAITING],
+    [
+      "it reached files that need an owner",
+      { files: [{ filename: "payments/refund.ts" }] },
+      "Waiting for approval from acme/payments",
+    ],
+  ])(
+    "isn't kept when %s",
+    effect(function* (_, updates, title) {
+      const { titleOn, updatePullRequest } = yield* makeApprovedWorld({
+        run: "once",
+        dismissesApp: false,
+      });
+      yield* updatePullRequest({ head: "h2", ...updates });
+
+      expect(titleOn("h2")).toBe(title);
+    }),
+  );
+
+  test(
+    "isn't kept when we never saw it being given",
+    effect(function* () {
+      const { titleOn, updatePullRequest } = yield* makeReviewWorld({
+        policy: policyWith({ run: "manual", dismissesApp: false }),
+      });
+      yield* updatePullRequest({ head: "h2", ...approvedByApp });
+
+      expect(titleOn("h2")).toBe(WAITING);
     }),
   );
 });

@@ -41,6 +41,7 @@ const AccessToken = Schema.Struct({
   expires_at: Schema.DateTimeUtcFromString,
   permissions: Schema.Struct({
     contents: requiredPermission("Contents", ["read", "write"]),
+    pull_requests: requiredPermission("Pull requests", ["write"]),
     checks: requiredPermission("Checks", ["write"]),
     statuses: requiredPermission("Commit statuses", ["read", "write"]),
   }),

@@ -30,6 +30,8 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
       UpdateComment,
       ReviewThreadsQuery,
       AddReview,
+      ApprovePullRequest,
+      DismissReview,
     ),
   ).pipe(
     Effect.provideServiceEffect(
@@ -130,6 +132,25 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
     Effect.catchIf(isRefusal, ({ message }) => new CommentRefused({ message })),
   );
 
+  const approvePullRequest = Effect.fn("GitHub.approvePullRequest")(
+    (pullRequestId: string, commit: string) =>
+      client.ApprovePullRequest({ pullRequestId, commit }).pipe(
+        Effect.provideService(IsSafeToRepeat, false),
+        Effect.map(({ addPullRequestReview }) => addPullRequestReview.pullRequestReview),
+      ),
+    Effect.catch(failWithGitHubError),
+    Effect.catchIf(isRefusal, ({ message }) => new ApprovalRefused({ message })),
+  );
+
+  const dismissApproval = Effect.fn("GitHub.dismissApproval")(
+    (approvalId: string, message: string) =>
+      client
+        .DismissReview({ approvalId, message })
+        .pipe(Effect.provideService(IsSafeToRepeat, false), Effect.asVoid),
+    Effect.catch(failWithGitHubError),
+    Effect.catchIf(isRefusal, ({ message }) => new DismissalRefused({ message })),
+  );
+
   /* Private */
 
   const listComments = Effect.fnUntraced(function* (pullRequestNumber: number) {
@@ -168,6 +189,8 @@ export const makeGraphQlApi = Effect.fnUntraced(function* (
     publishComment,
     listReviewThreads,
     publishLineComments,
+    approvePullRequest,
+    dismissApproval,
   };
 });
 
@@ -175,6 +198,9 @@ export const hasPullRequestMoved = (before: Position, after: Position) =>
   before.headRefOid !== after.headRefOid ||
   before.baseRefName !== after.baseRefName ||
   before.state !== after.state;
+
+export const findOurApprovals = ({ reviews }: Pick<PullRequest, "reviews">) =>
+  Array.filter(reviews, ({ state, viewerDidAuthor }) => viewerDidAuthor && state === "APPROVED");
 
 /* Helpers */
 
@@ -216,7 +242,7 @@ const hasErrorOfType = (error: unknown, types: ReadonlyArray<string>) =>
   Array.some(error.reason.errors, ({ type }) => type != null && Array.contains(types, type));
 
 const toPullRequest = Effect.fnUntraced(function* (pages: ReadonlyArray<PullRequestPage>) {
-  const { id, policyFile, pullRequest } = Array.getUnsafe(pages, 0).repository;
+  const { id: repositoryId, policyFile, pullRequest } = Array.getUnsafe(pages, 0).repository;
   const movedBetweenPages = Array.some(pages, ({ repository }) =>
     hasPullRequestMoved(pullRequest, repository.pullRequest),
   );
@@ -225,6 +251,7 @@ const toPullRequest = Effect.fnUntraced(function* (pages: ReadonlyArray<PullRequ
   const lists = Array.map(pages, listsOn);
   return {
     ...Struct.pick(pullRequest, [
+      "id",
       "state",
       "isDraft",
       "author",
@@ -234,7 +261,7 @@ const toPullRequest = Effect.fnUntraced(function* (pages: ReadonlyArray<PullRequ
       "headRefOid",
       "baseRefName",
     ]),
-    isFork: pullRequest.headRepository?.id !== id,
+    isFork: pullRequest.headRepository?.id !== repositoryId,
     policyFile: Option.fromNullishOr(policyFile?.text),
     reviews: Array.flatMap(lists, ({ reviews }) => reviews.nodes),
     checks: Array.flatMap(lists, ({ checks }) => checks.nodes),
@@ -281,11 +308,13 @@ const PolicyFile = Schema.Struct({
 const Account = Schema.Struct({ __typename: Schema.String, login: Schema.String });
 
 const Review = Schema.Struct({
+  id: Schema.String,
   fullDatabaseId: Schema.FiniteFromString,
   state: Schema.String,
   author: Schema.NullOr(Account),
   commit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
   authorCanPushToRepository: Schema.Boolean,
+  viewerDidAuthor: Schema.Boolean,
 });
 
 const CheckRun = Schema.Struct({
@@ -331,6 +360,7 @@ const PullRequestQuery = GraphQL.query("PullRequest", {
           ... on Blob { text isTruncated }
         }
         pullRequest(number: $number) {
+          id
           state
           isDraft
           changedFiles
@@ -342,11 +372,13 @@ const PullRequestQuery = GraphQL.query("PullRequest", {
           headRepository { id }
           reviews(first: 100, after: $reviewsAfter) {
             nodes {
+              id
               fullDatabaseId
               state
               author { __typename login }
               commit { oid }
               authorCanPushToRepository
+              viewerDidAuthor
             }
             pageInfo { hasNextPage endCursor }
           }
@@ -387,6 +419,7 @@ const PullRequestQuery = GraphQL.query("PullRequest", {
       id: Schema.String,
       policyFile: Schema.NullOr(PolicyFile),
       pullRequest: Schema.Struct({
+        id: Schema.String,
         state: PullRequestState,
         isDraft: Schema.Boolean,
         changedFiles: Schema.Int,
@@ -598,11 +631,53 @@ const AddReview = GraphQL.mutation("AddReview", {
   }),
 });
 
+const ApprovePullRequest = GraphQL.mutation("ApprovePullRequest", {
+  document: `
+    mutation ApprovePullRequest($pullRequestId: ID!, $commit: GitObjectID!) {
+      addPullRequestReview(
+        input: { pullRequestId: $pullRequestId, commitOID: $commit, event: APPROVE }
+      ) {
+        pullRequestReview { id fullDatabaseId }
+      }
+    }
+  `,
+  variables: { pullRequestId: Schema.String, commit: Schema.String },
+  result: Schema.Struct({
+    addPullRequestReview: Schema.Struct({
+      pullRequestReview: Review.mapFields(Struct.pick(["id", "fullDatabaseId"])),
+    }),
+  }),
+});
+
+const DismissReview = GraphQL.mutation("DismissReview", {
+  document: `
+    mutation DismissReview($approvalId: ID!, $message: String!) {
+      dismissPullRequestReview(input: { pullRequestReviewId: $approvalId, message: $message }) {
+        clientMutationId
+      }
+    }
+  `,
+  variables: { approvalId: Schema.String, message: Schema.String },
+  result: Schema.Struct({
+    dismissPullRequestReview: Schema.NullOr(
+      Schema.Struct({ clientMutationId: Schema.NullOr(Schema.String) }),
+    ),
+  }),
+});
+
 /* Errors */
 
 export class PullRequestMoved extends Data.TaggedError("PullRequestMoved") {}
 
 export class CommentRefused extends Data.TaggedError("CommentRefused")<{
+  readonly message: string;
+}> {}
+
+export class ApprovalRefused extends Data.TaggedError("ApprovalRefused")<{
+  readonly message: string;
+}> {}
+
+export class DismissalRefused extends Data.TaggedError("DismissalRefused")<{
   readonly message: string;
 }> {}
 

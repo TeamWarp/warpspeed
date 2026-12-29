@@ -1,7 +1,10 @@
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Yaml from "effect/encoding/Yaml";
+import { identity } from "effect/Function";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as String from "effect/String";
 import * as Struct from "effect/Struct";
 
@@ -44,6 +47,20 @@ const Author = Schema.String.check(
 const PositiveInt = Schema.Int.check(Schema.isGreaterThan(0));
 
 const OffByDefault = Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(false)));
+const OnByDefault = Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true)));
+
+const StaleDismissal = Schema.Struct({ people: OffByDefault, app: OnByDefault });
+
+const StaleDismissalOrBoolean = Schema.Union([Schema.Boolean, StaleDismissal]).pipe(
+  Schema.decodeTo(
+    Schema.toType(StaleDismissal),
+    SchemaTransformation.transform({
+      decode: (setting) =>
+        Predicate.isBoolean(setting) ? { people: setting, app: setting } : setting,
+      encode: identity<boolean | typeof StaleDismissal.Type>,
+    }),
+  ),
+);
 
 const Condition = Schema.Struct({
   opened_by: Schema.optionalKey(Schema.NonEmptyArray(Author)),
@@ -61,7 +78,7 @@ const Rule = Schema.Struct({
   approvers: Schema.optionalKey(Schema.NonEmptyArray(Approver)),
   fallback: Schema.optionalKey(Schema.Literal("anyone")),
   auto_approve: Schema.optionalKey(Condition),
-  dismiss_stale: OffByDefault,
+  dismiss_stale: StaleDismissalOrBoolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
 });
 
 const haveUniqueNames = (rules: ReadonlyArray<Rule>) =>

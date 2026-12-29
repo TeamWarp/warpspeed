@@ -4,12 +4,19 @@ import * as Option from "effect/Option";
 import { GitHub } from "../../src/github/client.ts";
 import { gatherFacts } from "../../src/evaluation/gather_facts.ts";
 import { effect } from "../support/effect.ts";
-import { INSTALLATION_ID, makeFakeGitHub, REPOSITORY, type World } from "../support/fake_github.ts";
+import {
+  APP_SLUG,
+  INSTALLATION_ID,
+  makeFakeGitHub,
+  REPOSITORY,
+  type World,
+} from "../support/fake_github.ts";
 
 const NO_HISTORY = {
   events: [],
   authors: [],
   approvals: [],
+  withdrawnApprovals: [],
   reviews: [],
   reportedReviews: [],
   hasOpenAppTag: false,
@@ -65,7 +72,17 @@ test.each<[string, Partial<World>, object]>([
   [
     "an approval by a bot",
     { reviews: [{ id: 1, login: "helper[bot]" }] },
-    { approvals: [{ login: "helper[bot]", isBot: true, canWrite: false }] },
+    { approvals: [{ login: "helper[bot]", isBot: true, isOurs: false, canWrite: false }] },
+  ],
+  [
+    "our own approval",
+    { reviews: [{ id: 1, login: `${APP_SLUG}[bot]` }] },
+    { approvals: [{ login: `${APP_SLUG}[bot]`, isBot: true, isOurs: true, canWrite: false }] },
+  ],
+  [
+    "our own approval that was dismissed",
+    { reviews: [{ id: 1, login: `${APP_SLUG}[bot]`, state: "DISMISSED" }] },
+    { approvals: [] },
   ],
   ["every file listed", { changedFiles: 1 }, { hasUnlistedFiles: false }],
   [

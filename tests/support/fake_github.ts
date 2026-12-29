@@ -18,7 +18,13 @@ const APP_ID = "1234";
 const TOKEN = "installation-token";
 export const READ_ONLY_TOKEN = "read-only-token";
 export const REPOSITORY_ID = 42;
-const PULL_REQUEST_ID = "PR_1";
+export const PULL_REQUEST_ID = "PR_1";
+export const PERMISSIONS = {
+  contents: "read",
+  pull_requests: "write",
+  checks: "write",
+  statuses: "read",
+};
 
 const FILES_IN_A_COMPARISON = 300;
 const LINES_IN_A_COMPARISON = 20_000;
@@ -40,7 +46,7 @@ export interface World {
   proposedPolicy: string | undefined;
   title: string;
   body: string;
-  state: "open" | "closed";
+  state: "open" | "closed" | "merged";
   draft: boolean;
   openedBy: string | null;
   head: string;
@@ -59,6 +65,7 @@ export interface World {
     login: string | null;
     state?: string;
     commit?: string;
+    dismissalMessage?: string;
   }>;
   readers: ReadonlyArray<string>;
   deletedComments: ReadonlyArray<string>;
@@ -102,7 +109,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     appId: APP_ID,
     appSlug: APP_SLUG,
     privateKey: keys.privateKey,
-    permissions: { contents: "read", checks: "write", statuses: "read" },
+    permissions: PERMISSIONS,
     policy: undefined,
     proposedPolicy: undefined,
     title: "Fix refunds",
@@ -337,6 +344,32 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     return Response.json({ data: { addPullRequestReview: { pullRequestReview: { comments } } } });
   };
 
+  const answerApproval = ({ pullRequestId, commit }: ApprovalVariables) => {
+    if (pullRequestId !== PULL_REQUEST_ID) return notFound("addPullRequestReview", pullRequestId);
+
+    const id = Math.max(0, ...world.reviews.map((review) => review.id)) + 1;
+    world.reviews = [...world.reviews, { id, login: `${world.appSlug}[bot]`, commit }];
+    const pullRequestReview = { id: toReviewNodeId(id), fullDatabaseId: `${id}` };
+    return Response.json({ data: { addPullRequestReview: { pullRequestReview } } });
+  };
+
+  const answerDismissal = ({ approvalId, message }: DismissalVariables) => {
+    const isDismissed = ({ id }: World["reviews"][number]) => toReviewNodeId(id) === approvalId;
+    const review = world.reviews.find(isDismissed);
+    if (!review) return notFound("dismissPullRequestReview", approvalId);
+
+    const { state = "APPROVED" } = review;
+    if (!["APPROVED", "CHANGES_REQUESTED"].includes(state)) {
+      const problem = `Can not dismiss a ${state.toLowerCase()} pull request review`;
+      return graphQlError("UNPROCESSABLE", problem);
+    }
+
+    world.reviews = world.reviews.map((other) =>
+      isDismissed(other) ? { ...other, state: "DISMISSED", dismissalMessage: message } : other,
+    );
+    return Response.json({ data: { dismissPullRequestReview: { clientMutationId: null } } });
+  };
+
   const answerReaction = (variables: ReactionVariables): Response => {
     if (world.deletedComments.includes(variables.commentId)) {
       return notFound("addReaction", variables.commentId);
@@ -351,11 +384,13 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     comparisons.set(`${base}...${head}`, { files, commits });
 
     const reviews = world.reviews.map(({ id, login, state = "APPROVED", commit = head }) => ({
+      id: toReviewNodeId(id),
       fullDatabaseId: `${id}`,
       state,
       author: login === null ? null : toActor(login),
       commit: { oid: commit },
       authorCanPushToRepository: login !== null && !world.readers.includes(login),
+      viewerDidAuthor: login === `${world.appSlug}[bot]`,
     }));
     const checkRuns = world.checkRuns.map(({ name, status = "completed", conclusion }) => ({
       __typename: "CheckRun",
@@ -386,6 +421,7 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
               ? null
               : { text: policy.slice(0, LONGEST_TEXT), isTruncated: policy.length > LONGEST_TEXT },
           pullRequest: {
+            id: PULL_REQUEST_ID,
             state: world.state.toUpperCase(),
             isDraft: world.draft,
             changedFiles: world.changedFiles ?? files.length,
@@ -419,6 +455,8 @@ export const makeFakeGitHub = (changes: Partial<World> = {}) => {
     AddReaction: answerReaction,
     ReviewThreads: answerReviewThreads,
     AddReview: answerNewReview,
+    ApprovePullRequest: answerApproval,
+    DismissReview: answerDismissal,
   };
 
   const network = Layer.succeed(
@@ -488,6 +526,16 @@ interface ReviewVariables {
   readonly threads: ReadonlyArray<LineComment>;
 }
 
+interface ApprovalVariables {
+  readonly pullRequestId: string;
+  readonly commit: string;
+}
+
+interface DismissalVariables {
+  readonly approvalId: string;
+  readonly message: string;
+}
+
 interface CheckRunBody {
   readonly name?: string;
   readonly head_sha?: string;
@@ -501,6 +549,8 @@ const jsonIn = ({ body }: HttpClientRequest.HttpClientRequest) => {
 
   return JSON.parse(new TextDecoder().decode(body.body));
 };
+
+const toReviewNodeId = (id: number) => `PRR_${id}`;
 
 const toFile = (file: World["files"][number]) => ({ changes: 10, ...file });
 

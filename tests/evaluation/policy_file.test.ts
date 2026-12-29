@@ -4,7 +4,13 @@ import * as Option from "effect/Option";
 import { GitHub } from "../../src/github/client.ts";
 import { parsePolicyFile } from "../../src/evaluation/policy_file.ts";
 import { effect } from "../support/effect.ts";
-import { INSTALLATION_ID, makeFakeGitHub, REPOSITORY, type World } from "../support/fake_github.ts";
+import {
+  INSTALLATION_ID,
+  makeFakeGitHub,
+  PERMISSIONS,
+  REPOSITORY,
+  type World,
+} from "../support/fake_github.ts";
 
 const POLICY = `
 version: 1
@@ -73,21 +79,33 @@ test.each<[string, Partial<World>, number, string]>([
   ["the App isn't installed", {}, 8, "404 POST"],
   [
     "the App can't read files",
-    { permissions: { checks: "write", statuses: "read" } },
+    { permissions: { ...PERMISSIONS, contents: undefined } },
     INSTALLATION_ID,
     "Contents",
   ],
   [
     "the App can't read statuses",
-    { permissions: { contents: "read", checks: "write" } },
+    { permissions: { ...PERMISSIONS, statuses: undefined } },
     INSTALLATION_ID,
     "Commit statuses permission approved (read)",
   ],
   [
     "the App can't write checks",
-    { permissions: { contents: "read", checks: "read", statuses: "read" } },
+    { permissions: { ...PERMISSIONS, checks: "read" } },
     INSTALLATION_ID,
     "Checks permission approved (write)",
+  ],
+  [
+    "the App can only read pull requests",
+    { permissions: { ...PERMISSIONS, pull_requests: "read" } },
+    INSTALLATION_ID,
+    "Pull requests permission approved (write)",
+  ],
+  [
+    "the App can't see pull requests",
+    { permissions: { ...PERMISSIONS, pull_requests: undefined } },
+    INSTALLATION_ID,
+    "Pull requests permission approved (write)",
   ],
   ["GitHub refuses", { policy: POLICY, outages: [0, 403] }, INSTALLATION_ID, "403 POST"],
   [

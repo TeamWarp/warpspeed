@@ -19,12 +19,26 @@ export const publishCheckIfChanged = Effect.fnUntraced(function* (
   yield* store.recordCheck(commit, published);
 });
 
+export const publishCheckIfPassingChanged = Effect.fnUntraced(function* (
+  target: Target,
+  evaluation: Evaluation,
+) {
+  const store = yield* Store;
+  const { commit, check } = toCommitCheck(target, evaluation);
+  const previous = yield* store.findCheck(commit);
+  if (previous && isPassing(previous.check) === isPassing(check)) return;
+
+  yield* publishCheckIfChanged(target, evaluation);
+});
+
 export const toCommitCheck = ({ queuedCommit }: Target, { head, description }: Evaluation) => ({
   commit: queuedCommit ?? head,
   check: queuedCommit ? refuseIfPending(description) : description,
 });
 
 /* Helpers */
+
+const isPassing = ({ state }: Check) => state === "success";
 
 /** The merge queue holds everyone up until a pending check finishes. */
 const refuseIfPending = (check: Check): Check =>
