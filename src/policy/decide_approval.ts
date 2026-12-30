@@ -121,7 +121,7 @@ const isRuleActive = Effect.fnUntraced(function* (rule: Rule, facts: Facts) {
 });
 
 const conditionHolds = Effect.fnUntraced(function* (condition: Condition, facts: Facts) {
-  const { opened_by, only_authors, base, max_lines } = condition;
+  const { opened_by, only_authors, base, max_lines, max_files } = condition;
 
   if (opened_by) {
     const accounts = yield* expandTeams(opened_by);
@@ -135,6 +135,9 @@ const conditionHolds = Effect.fnUntraced(function* (condition: Condition, facts:
   if (base && !matchesAnyPattern(base)(facts.revision.base)) return false;
   if (max_lines) {
     return Option.exists(countChangedLines(facts), Number.isLessThanOrEqualTo(max_lines));
+  }
+  if (max_files) {
+    return Option.exists(countChangedFiles(facts), Number.isLessThanOrEqualTo(max_files));
   }
 
   return true;
@@ -263,6 +266,9 @@ const countChangedLines = ({ files, hasUnlistedFiles }: Facts) =>
   hasUnlistedFiles
     ? Option.none()
     : Option.map(Option.all(Array.map(files, Struct.get("lines"))), Number.sumAll);
+
+const countChangedFiles = ({ files, hasUnlistedFiles }: Facts) =>
+  hasUnlistedFiles ? Option.none() : Option.some(files.length);
 
 const matchesAnyPattern = (patterns: ReadonlyArray<string>) => {
   const globs = Array.map(patterns, (pattern) => Glob.make(pattern, { dot: true }));

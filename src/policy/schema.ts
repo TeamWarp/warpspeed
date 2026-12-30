@@ -84,6 +84,7 @@ const Condition = Schema.Struct({
   only_authors: Schema.optionalKey(Schema.NonEmptyArray(Author)),
   base: Schema.optionalKey(Schema.NonEmptyArray(Pattern)),
   max_lines: Schema.optionalKey(PositiveInt),
+  max_files: Schema.optionalKey(PositiveInt),
 }).check(Schema.isMinProperties(1, { message: "Add at least one condition" }));
 
 const Rule = Schema.Struct({

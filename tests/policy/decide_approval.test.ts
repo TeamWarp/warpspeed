@@ -431,6 +431,20 @@ describe("conditions", () => {
   );
 
   test(
+    "match the number of files, and treat an unknown number as too many",
+    effect(function* () {
+      const condition = { unless: { max_files: 2 } };
+      const changing = (...paths: ReadonlyArray<string>) => ({
+        files: Array.map(paths, (path) => changedFile(path)),
+      });
+
+      expect(yield* appliesWhen(condition, changing("a.ts", "b.ts"))).toBe(false);
+      expect(yield* appliesWhen(condition, changing("a.ts", "b.ts", "c.ts"))).toBe(true);
+      expect(yield* appliesWhen(condition, { hasUnlistedFiles: true })).toBe(true);
+    }),
+  );
+
+  test(
     "have to hold together",
     effect(function* () {
       const condition = { if: { opened_by: ["ana"], base: ["release/**"] } };
