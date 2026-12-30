@@ -9,6 +9,12 @@ Warpspeed finds bugs and automatically approves pull requests when it doesn't.
 
 </div>
 
+<p align="center">
+  <a href="README.md">English</a> |
+  <a href="README.zh.md">简体中文</a> |
+  <a href="README.ja.md">日本語</a>
+</p>
+
 ## Get Started
 
 1. **[Clone Warpspeed](#1-clone-warpspeed)** and install dependencies with `bun install`.
@@ -238,7 +244,7 @@ Troubleshooting your first review
 | Deploy can't find the App | Check that the App ID and private key belong to the same App. |
 | No `issue_comment` in **Advanced → Recent Deliveries** | Check that the App is installed on the repository and subscribed to `issue_comment`. |
 | A delivery returns `401` or `404` instead of `202` | For `401`, make sure the webhook secret matches `.env`. For `404`, check that the URL ends in `/webhooks/github`. |
-| No 👀 reaction | You need write access. [Tag the App](#asking-for-a-review) in a new comment, outside quotes or code. Editing a comment won't trigger a review. |
+| No 👀 reaction | You need write access. [Tag the App](#7-request-your-first-review) in a new comment, outside quotes or code. Editing a comment won't trigger a review. |
 
 
 
@@ -269,7 +275,7 @@ Warpspeed only starts automatic reviews for changes it could approve. It waits f
 | `ignore_paths` | `[]` | If any changed file matches, skip automatic review and require human approval for the **entire pull request**. |
 | `ignore_checks` | `[]` | List required CI checks by exact name to start reviews without waiting for them. This doesn't change GitHub's merge requirements. |
 
-[Tagging the App](#asking-for-a-review) starts a review without waiting for CI, even on a draft or a branch outside `branches`. It never overrides approval rules.
+[Tagging the App](#7-request-your-first-review) starts a review without waiting for CI, even on a draft or a branch outside `branches`. It never overrides approval rules.
 
 ### How rules match changes
 
