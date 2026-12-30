@@ -299,6 +299,7 @@ Each block needs at least one condition. **All conditions in the same block must
 | `only_authors` | `["renovate[bot]"]` | The opener and everyone who authored, committed, or pushed changes must be on the list. |
 | `base` | `[main, "release/**"]` | The target branch must match one of the patterns. |
 | `max_lines` | `250` | Additions plus deletions across the whole pull request must not exceed this limit. An unknown line count doesn't match. |
+| `max_files` | `10` | The number of files changed across the whole pull request must not exceed this limit. An unknown file count doesn't match. |
 
 For example, on a 51-line change, `if: { max_lines: 50 }` skips the rule entirely. `auto_approve: { max_lines: 50 }` keeps the rule and requires a human instead.
 
