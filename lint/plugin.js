@@ -19,6 +19,25 @@ const switchEndsInAbsurd = {
   },
 };
 
+const noRawTestClock = {
+  meta: {
+    type: "problem",
+    messages: {
+      raw: "Use `letTimePass` from tests/support/effect.ts. TestClock doesn't wait for promises, so the test can fail on a slow machine.",
+    },
+    schema: [],
+  },
+  create(context) {
+    return {
+      MemberExpression(node) {
+        if (!movesTestClock(node, context.sourceCode)) return;
+
+        context.report({ node, messageId: "raw" });
+      },
+    };
+  },
+};
+
 /* Helpers */
 
 const onlyReturnsAbsurd = ({ consequent: [statement, ...rest] }, sourceCode) =>
@@ -28,18 +47,28 @@ const onlyReturnsAbsurd = ({ consequent: [statement, ...rest] }, sourceCode) =>
   isEffectAbsurd(statement.argument.callee, sourceCode);
 
 const isEffectAbsurd = (callee, sourceCode) => {
-  const { references } = sourceCode.getScope(callee);
-  const reference = references.find(({ identifier }) => identifier === callee);
-  const [definition] = reference?.resolved?.defs ?? [];
+  const imported = findImport(callee, sourceCode);
 
-  return (
-    definition?.type === "ImportBinding" &&
-    definition.parent.source.value === "effect/Function" &&
-    definition.node.imported?.name === "absurd"
-  );
+  return imported?.source === "effect/Function" && imported.name === "absurd";
+};
+
+const movesTestClock = ({ object, property }, sourceCode) =>
+  ["adjust", "setTime"].includes(property.name) &&
+  findImport(object, sourceCode)?.source === "effect/testing/TestClock";
+
+const findImport = (identifier, sourceCode) => {
+  const { references } = sourceCode.getScope(identifier);
+  const reference = references.find((candidate) => candidate.identifier === identifier);
+  const [definition] = reference?.resolved?.defs ?? [];
+  if (definition?.type !== "ImportBinding") return;
+
+  return { source: definition.parent.source.value, name: definition.node.imported?.name };
 };
 
 export default {
   meta: { name: "warpspeed" },
-  rules: { "switch-ends-in-absurd": switchEndsInAbsurd },
+  rules: {
+    "switch-ends-in-absurd": switchEndsInAbsurd,
+    "no-raw-test-clock": noRawTestClock,
+  },
 };

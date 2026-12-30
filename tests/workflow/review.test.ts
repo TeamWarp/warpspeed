@@ -1,10 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import * as TestClock from "effect/testing/TestClock";
 import type { ReviewOutcome } from "../../src/workflow/index.ts";
 import { ReviewStopped } from "../../src/durable_objects/review_runner/index.ts";
 import { UnfinishedReview } from "../../src/workflow/report.ts";
-import { effect, effectAt, errorsReportedDuring, logsDuring } from "../support/effect.ts";
+import {
+  effect,
+  effectAt,
+  errorsReportedDuring,
+  letTimePass,
+  logsDuring,
+} from "../support/effect.ts";
 import { APP_SLUG, makeCommentPayload, type World } from "../support/fake_github.ts";
 import { provideRuntime } from "../support/in_memory.ts";
 import { reportThat, usage } from "../support/reports.ts";
@@ -385,11 +390,11 @@ describe("a review that takes too long", () => {
     effectAt(NOON, function* () {
       const { pullRequests, titleOn, pushCommit, waitForReview } = yield* makeReviewWorld();
       yield* pushCommit("h1");
-      yield* TestClock.adjust("16 minutes");
+      yield* letTimePass("16 minutes");
       yield* pullRequests.runJobs;
       expect(titleOn("h1")).toBe(REVIEWING);
 
-      yield* TestClock.adjust("1 minute");
+      yield* letTimePass("1 minute");
       yield* waitForReview("h1");
       yield* pullRequests.runJobs;
       expect(titleOn("h1")).toBe(WAITING);
@@ -433,7 +438,7 @@ describe("a review that takes too long", () => {
     effectAt(NOON, function* () {
       const { pullRequests, pushCommit } = yield* makeReviewWorld();
       yield* pushCommit("h1");
-      yield* TestClock.adjust("5 minutes");
+      yield* letTimePass("5 minutes");
       yield* pushCommit("h2");
 
       expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(45)]);
@@ -445,7 +450,7 @@ describe("a review that takes too long", () => {
     effectAt(NOON, function* () {
       const { pullRequests, pushCommit, finishCi } = yield* makeReviewWorld();
       yield* pushCommit("h1");
-      yield* TestClock.adjust("5 minutes");
+      yield* letTimePass("5 minutes");
       yield* finishCi();
 
       expect(pullRequests.jobTimes("review-deadline")).toEqual([minutesAfterNoon(40)]);

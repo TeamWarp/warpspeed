@@ -3,3 +3,10 @@ plugins = ["./lint/plugin.js"]
 
 [lint.rules]
 "warpspeed/switch-ends-in-absurd" = "error"
+"warpspeed/no-raw-test-clock" = "error"
+
+[[lint.overrides]]
+files = ["tests/support/effect.ts", "tests/container/session.test.ts"]
+
+[lint.overrides.rules]
+"warpspeed/no-raw-test-clock" = "off"

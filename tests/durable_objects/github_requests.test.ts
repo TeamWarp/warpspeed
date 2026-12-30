@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Effect from "effect/Effect";
-import * as TestClock from "effect/testing/TestClock";
-import { effect, effectAt, errorsReportedDuring } from "../support/effect.ts";
+import { effect, effectAt, errorsReportedDuring, letTimePass } from "../support/effect.ts";
 import type { World } from "../support/fake_github.ts";
 import { makeWorld } from "../support/world.ts";
 
@@ -84,11 +83,11 @@ describe("an evaluation", () => {
       yield* receiveEvent;
       yield* pullRequests.runJobs;
 
-      yield* TestClock.adjust("54 minutes");
+      yield* letTimePass("54 minutes");
       yield* receiveEvent;
       expect(yield* requestsDuring(pullRequests.runJobs)).not.toContain(TOKEN_REQUEST);
 
-      yield* TestClock.adjust("2 minutes");
+      yield* letTimePass("2 minutes");
       yield* receiveEvent;
       expect(yield* requestsDuring(pullRequests.runJobs)).toContain(TOKEN_REQUEST);
     }),
@@ -157,7 +156,7 @@ describe("when GitHub limits our requests", () => {
       });
       yield* receiveEvent;
       yield* pullRequests.runJobs;
-      yield* TestClock.adjust("5 minutes");
+      yield* letTimePass("5 minutes");
       yield* receiveEvent;
 
       expect(pullRequests.jobTimes()).toEqual([minutesAfterNoon(40)]);
@@ -172,7 +171,7 @@ describe("when GitHub limits our requests", () => {
       });
       yield* receiveEvent;
       yield* pullRequests.runJobs;
-      yield* TestClock.adjust("40 minutes");
+      yield* letTimePass("40 minutes");
       yield* pullRequests.runJobs;
       yield* receiveEvent;
 

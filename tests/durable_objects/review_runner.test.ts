@@ -5,11 +5,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as TestClock from "effect/testing/TestClock";
 import type { ReviewEnding, ReviewProgress } from "../../src/container/index.ts";
 import { makeReviewRunner } from "../../src/durable_objects/review_runner/index.ts";
 import type { ReviewRequest } from "../../src/workflow/index.ts";
-import { effectAt, errorsReportedDuring, logsDuring } from "../support/effect.ts";
+import { effectAt, errorsReportedDuring, letTimePass, logsDuring } from "../support/effect.ts";
 import {
   INSTALLATION_ID,
   makeFakeGitHub,
@@ -132,11 +131,8 @@ const makeRunner = Effect.fnUntraced(function* (
   };
 });
 
-const letSecondsPass = (seconds: number) =>
-  Effect.repeat(TestClock.adjust("1 second"), { times: seconds - 1 });
-
 const letTimePassUntilDone = Effect.fnUntraced(function* <A, E>(fiber: Fiber.Fiber<A, E>) {
-  while (!fiber.pollUnsafe()) yield* TestClock.adjust("1 second");
+  while (!fiber.pollUnsafe()) yield* letTimePass("1 second");
   return yield* Fiber.join(fiber);
 });
 
@@ -168,7 +164,7 @@ describe("running a review", () => {
     effectAt(NOON, function* () {
       const { runReview, egress } = yield* makeRunner();
       const review = yield* Effect.forkChild(runReview);
-      yield* letSecondsPass(10);
+      yield* letTimePass("10 seconds");
 
       expect(egress.get("github.internal")).toEqual({
         _tag: "GitHub",
@@ -207,7 +203,7 @@ describe("running a review", () => {
     effectAt(NOON, function* () {
       const { runReview, starts, sessions } = yield* makeRunner();
       const interrupted = yield* Effect.forkChild(runReview);
-      yield* letSecondsPass(120);
+      yield* letTimePass("2 minutes");
       expect(sessions()).toBe(1);
       yield* Fiber.interrupt(interrupted);
 
@@ -272,7 +268,7 @@ describe("stopping a review", () => {
     effectAt(NOON, function* () {
       const { runReview, destroyContainer, starts, isRunning } = yield* makeRunner();
       const review = yield* Effect.forkChild(Effect.flip(runReview));
-      yield* letSecondsPass(60);
+      yield* letTimePass("1 minute");
       yield* destroyContainer;
       expect(isRunning()).toBe(false);
 
@@ -287,7 +283,7 @@ describe("stopping a review", () => {
     effectAt(NOON, function* () {
       const { runReview, destroyContainer } = yield* makeRunner();
       const review = yield* Effect.forkChild(errorsReportedDuring(Effect.ignore(runReview)));
-      yield* letSecondsPass(60);
+      yield* letTimePass("1 minute");
       yield* destroyContainer;
 
       expect(yield* letTimePassUntilDone(review)).toEqual([]);
@@ -299,7 +295,7 @@ describe("stopping a review", () => {
     effectAt(NOON, function* () {
       const { runReview, destroyContainer, calls, isRunning } = yield* makeRunner();
       const review = yield* Effect.forkChild(Effect.flip(runReview));
-      yield* letSecondsPass(1);
+      yield* letTimePass("1 second");
       yield* destroyContainer;
 
       expect(yield* letTimePassUntilDone(review)).toMatchObject({ _tag: "ReviewStopped" });
