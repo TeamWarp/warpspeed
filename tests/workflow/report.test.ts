@@ -1,18 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as String from "effect/String";
 import * as Struct from "effect/Struct";
 import {
   decodeReviewReport,
-  type Finding,
-  type ReviewReport,
+  ReviewReport,
+  type SubmittedReviewReport,
   toReviewVerdict,
 } from "../../src/workflow/report.ts";
 import { effect } from "../support/effect.ts";
 
-const findingWith = (changes: Partial<Finding> = {}): Finding => ({
+type SubmittedFinding = SubmittedReviewReport["findings"][number];
+
+const findingWith = (changes: Partial<SubmittedFinding> = {}): SubmittedFinding => ({
   severity: "nit",
+  title: "Refunds can exceed the original charge",
   path: "payments/refund.ts",
   revision: "head",
   line: 12,
@@ -26,7 +30,7 @@ const findingWith = (changes: Partial<Finding> = {}): Finding => ({
   ...changes,
 });
 
-const reportWith = (changes: Partial<ReviewReport> = {}): ReviewReport => ({
+const reportWith = (changes: Partial<SubmittedReviewReport> = {}): SubmittedReviewReport => ({
   verdict: "no_concerns",
   findings: [],
   checked: ["payments/refund.ts:12 is only called by the refund job"],
@@ -56,6 +60,15 @@ describe("a report", () => {
   );
 
   test(
+    "the Worker can read a report from a container started before titles were required",
+    effect(function* () {
+      const report = { ...reportWith(), findings: [Struct.omit(findingWith(), ["title"])] };
+
+      expect(yield* Schema.decodeUnknownEffect(ReviewReport)(report)).toEqual(report);
+    }),
+  );
+
+  test(
     "can say it doesn't know where a problem came from",
     effect(function* () {
       const report = reportWith({
@@ -77,6 +90,7 @@ describe("a report", () => {
 
   test.each([
     "severity",
+    "title",
     "path",
     "revision",
     "line",
@@ -114,6 +128,8 @@ describe("a report", () => {
   test.each([
     ["an unknown verdict", { verdict: "passed" }],
     ["an unknown severity", { findings: [{ ...findingWith(), severity: "critical" }] }],
+    ["a blank title", { findings: [findingWith({ title: "   " })] }],
+    ["a multiline title", { findings: [findingWith({ title: "A problem\nAnd a fix" })] }],
     ["line 0", { findings: [findingWith({ line: 0 })] }],
     ["a negative line", { findings: [findingWith({ line: -1 })] }],
     ["half a line", { findings: [findingWith({ line: 1.5 })] }],
@@ -181,6 +197,17 @@ describe("a report's size", () => {
       yield* decodeReviewReport(withEntries(limit));
 
       expect(yield* messageFrom(withEntries(limit + 1))).toContain(`["${key}"]`);
+    }),
+  );
+
+  test(
+    "limits a finding's title to 100 characters",
+    effect(function* () {
+      const withTitle = (length: number) =>
+        reportWith({ findings: [findingWith({ title: String.repeat("👀", length) })] });
+      yield* decodeReviewReport(withTitle(100));
+
+      expect(yield* messageFrom(withTitle(101))).toContain('["findings"][0]["title"]');
     }),
   );
 

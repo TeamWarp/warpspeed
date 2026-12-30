@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as Option from "effect/Option";
+import * as Struct from "effect/Struct";
 import { describeFindingComment, describeReport } from "../../src/evaluation/describe_report.ts";
 import type { ReportedReview } from "../../src/evaluation/history.ts";
 import type { Finding } from "../../src/workflow/report.ts";
@@ -110,23 +111,31 @@ describe("a finding with a comment on its line", () => {
       describeReport(reviewWith(reportThat("rejected", findings), { findingComments })),
     );
 
-  test("only takes one line, which links to the comment", () => {
-    const finding = findingWith({ severity: "blocker", effect: "Pays @octocat twice" });
+  test("shows only the severity, plain-text title and link to the comment", () => {
+    const finding = findingWith({ severity: "blocker", title: "Pays @octocat twice" });
 
     expect(describeCommented([finding], [{ findingIndex: 0, url }])).toBe(
-      `- **Blocker:** [\`payments/refund.ts:12\`](<${url}>) Pays \\@\u200Boctocat twice`,
+      `- **Blocker:** Pays \\@\u200Boctocat twice [\`refund.ts:12\`](<${url}>)`,
+    );
+  });
+
+  test("still links to the comment for reviews saved before titles were added", () => {
+    const finding = Struct.omit(findingWith({ severity: "blocker" }), ["title"]);
+
+    expect(describeCommented([finding], [{ findingIndex: 0, url }])).toBe(
+      `- **Blocker:** [\`refund.ts:12\`](<${url}>)`,
     );
   });
 
   test("is told apart from the others, whatever order they're listed in", () => {
     const findings = [
       findingWith({ severity: "should-fix", line: 1, effect: "Without a comment" }),
-      findingWith({ severity: "blocker", line: 2, effect: "With a comment" }),
+      findingWith({ severity: "blocker", line: 2, title: "With a comment" }),
     ];
     const summary = describeCommented(findings, [{ findingIndex: 1, url }]);
 
     expect(summary).toStartWith(
-      `- **Blocker:** [\`payments/refund.ts:2\`](<${url}>) With a comment\n- **Should fix:** `,
+      `- **Blocker:** With a comment [\`refund.ts:2\`](<${url}>)\n- **Should fix:** `,
     );
     expect(summary).toContain("  - **Effect:** Without a comment");
   });

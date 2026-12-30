@@ -30,12 +30,18 @@ const PATCH = [
   " return amount;",
 ].join("\n");
 
-const onTheChange = findingWith({ severity: "blocker", line: 11, effect: "Paid twice" });
+const onTheChange = findingWith({
+  severity: "blocker",
+  line: 11,
+  title: "Refunds can exceed the charge",
+  effect: "Paid twice",
+});
 const onDeletedLine = findingWith({
   severity: "nit",
   revision: "base",
   line: 11,
-  effect: "The cap is gone",
+  title: "The refund cap is gone",
+  effect: "The caller can now request any amount",
 });
 const elsewhere = findingWith({ severity: "pre-existing", line: 90, effect: "Old bug" });
 
@@ -127,11 +133,13 @@ describe("what a review found", () => {
       expect(threads()[1]?.body).toStartWith("**Blocker:** Paid twice\n\n- **When:** ");
       for (const summary of [statusComment(), checkSummary()]) {
         expect(summary).toContain(
-          `- **Blocker:** [\`payments/refund.ts:11\`](<${threads()[1]?.url}>) Paid twice\n`,
+          `- **Blocker:** Refunds can exceed the charge [\`refund.ts:11\`](<${threads()[1]?.url}>)\n`,
         );
         expect(summary).toContain(
-          `- **Nit:** [\`payments/refund.ts:11\`](<${threads()[0]?.url}>) The cap is gone\n`,
+          `- **Nit:** The refund cap is gone [\`refund.ts:11\`](<${threads()[0]?.url}>)\n`,
         );
+        expect(summary).not.toContain(onTheChange.effect);
+        expect(summary).not.toContain(onDeletedLine.effect);
         expect(summary).not.toContain("**When:**");
       }
     }),
@@ -186,12 +194,14 @@ describe("a line that already has a comment", () => {
         yield* makeDiffWorld();
       yield* reviewCommit("h1", [onTheChange]);
       yield* askForReview;
-      yield* answerReview("h1", [{ ...onTheChange, effect: "Reworded" }, onDeletedLine]);
+      yield* answerReview("h1", [{ ...onTheChange, title: "Reworded" }, onDeletedLine]);
       yield* settle;
 
       expect(threads()).toHaveLength(2);
-      expect(statusComment()).toContain(`(<${threads()[0]?.url}>) Reworded`);
-      expect(statusComment()).toContain(`(<${threads()[1]?.url}>) The cap is gone`);
+      expect(statusComment()).toContain(`Reworded [\`refund.ts:11\`](<${threads()[0]?.url}>)`);
+      expect(statusComment()).toContain(
+        `The refund cap is gone [\`refund.ts:11\`](<${threads()[1]?.url}>)`,
+      );
     }),
   );
 
@@ -224,7 +234,7 @@ describe("a line that already has a comment", () => {
       yield* reviewCommit("h1", [onTheChange]);
 
       expect(threads()).toHaveLength(2);
-      expect(statusComment()).toContain(`(<${threads()[1]?.url}>) Paid twice`);
+      expect(statusComment()).toContain(`(<${threads()[1]?.url}>)`);
     }),
   );
 
@@ -241,7 +251,7 @@ describe("a line that already has a comment", () => {
       yield* reviewCommit("h1", [onTheChange]);
 
       expect(postedReviews()).toBe(0);
-      expect(statusComment()).toContain("(<https://github.com/found>) Paid twice");
+      expect(statusComment()).toContain("(<https://github.com/found>)");
     }),
   );
 });
@@ -280,7 +290,7 @@ describe("trouble with the comments", () => {
       yield* settle;
       expect(results.postedReviews()).toBe(1);
       expect(results.threads()).toHaveLength(2);
-      expect(results.statusComment()).toContain(`(<${world.reviewThreads[0]?.url}>) Paid twice`);
+      expect(results.statusComment()).toContain(`(<${world.reviewThreads[0]?.url}>)`);
     }),
   );
 

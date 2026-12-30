@@ -76,13 +76,15 @@ const toEntries = (review: ReportedReview): ReadonlyArray<Entry> => {
 const bySeverity = Order.mapInput(Order.Number, ({ severity }: Finding) => SEVERITIES[severity].rank);
 
 const listFinding = (finding: CommentedFinding, review: ReportedReview) => {
-  const { severity, path, line, trigger, effect, support, comment } = finding;
+  const { severity, title, path, line, trigger, effect, support, comment } = finding;
   const label = severityLabel(severity);
-  const location = `${shortenText(path)}:${line}`;
   if (Option.isSome(comment)) {
-    return `- ${label} ${linkedCode(location, comment.value.url)} ${toPlainText(effect)}`;
+    const filename = Array.lastNonEmpty(String.split(path, "/"));
+    const link = linkedCode(`${shortenText(filename)}:${line}`, comment.value.url);
+    return title ? `- ${label} ${toPlainText(title)} ${link}` : `- ${label} ${link}`;
   }
 
+  const location = `${shortenText(path)}:${line}`;
   const linkedLocation = Option.match(findCodeUrl(finding, review), {
     onNone: () => inlineCode(location),
     onSome: (codeUrl) => linkedCode(location, codeUrl),

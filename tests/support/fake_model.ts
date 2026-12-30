@@ -14,7 +14,7 @@ import * as Array from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { ReviewModel } from "../../src/container/session.ts";
-import type { ReviewReport } from "../../src/workflow/report.ts";
+import type { SubmittedReviewReport } from "../../src/workflow/report.ts";
 
 export const makeFakeModel = (responses: ReadonlyArray<FauxResponseStep>) => {
   const requests: Array<ModelRequest> = [];
@@ -55,8 +55,9 @@ export const stallUntilStopped = (lateAnswer: AssistantMessage) => {
   return { answer, asked };
 };
 
-export const finding: ReviewReport["findings"][number] = {
+export const finding: SubmittedReviewReport["findings"][number] = {
   severity: "should-fix",
+  title: "Empty lists crash the app",
   path: "app.ts",
   revision: "head",
   line: 1,
@@ -68,7 +69,7 @@ export const finding: ReviewReport["findings"][number] = {
   head: null,
   introduced: true,
 };
-export const report: ReviewReport = {
+export const report: SubmittedReviewReport = {
   verdict: "human_review_required",
   findings: [finding],
   checked: ["app.ts:1"],

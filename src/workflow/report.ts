@@ -7,7 +7,7 @@ import type { ReviewOutcome } from "./index.ts";
 
 export const decodeReviewReport = Effect.fn("decodeReviewReport")(
   function* (input: unknown) {
-    return yield* Schema.decodeUnknownEffect(ReviewReport, {
+    return yield* Schema.decodeUnknownEffect(SubmittedReviewReport, {
       onExcessProperty: "error",
       errors: "all",
     })(input);
@@ -39,8 +39,14 @@ const MAX_REPORT_BYTES = 64 * 1024;
 const Text = Schema.String.check(Schema.isMaxCodePoints(MAX_TEXT_CODE_POINTS));
 const Notes = Schema.Array(Text).check(Schema.isMaxLength(MAX_NOTES));
 
+const FindingTitle = Schema.String.check(
+  Schema.isPattern(/^\S.*$/, { message: "Give the finding a short title on one line" }),
+  Schema.isMaxCodePoints(100),
+);
+
 const Finding = Schema.Struct({
   severity: Schema.Literals(["blocker", "should-fix", "nit", "pre-existing"]),
+  title: Schema.optionalKey(FindingTitle),
   path: Text,
   revision: Schema.Literals(["head", "base"]),
   line: Schema.Int.check(Schema.isGreaterThan(0)),
@@ -53,15 +59,21 @@ const Finding = Schema.Struct({
   introduced: Schema.NullOr(Schema.Boolean),
 });
 
-export const ReviewReport = Schema.Struct({
-  verdict: Schema.Literals(["no_concerns", "human_review_required", "inconclusive"]),
-  findings: Schema.Array(Finding).check(Schema.isMaxLength(MAX_FINDINGS)),
-  checked: Notes,
-  uncertainty: Notes,
-}).check(
-  Schema.makeFilter((report) => countJsonBytes(report) <= MAX_REPORT_BYTES, {
-    message: `Keep the whole report within ${MAX_REPORT_BYTES} bytes of JSON`,
-  }),
+const reportWithFindings = <F extends Schema.Top>(finding: F) =>
+  Schema.Struct({
+    verdict: Schema.Literals(["no_concerns", "human_review_required", "inconclusive"]),
+    findings: Schema.Array(finding).check(Schema.isMaxLength(MAX_FINDINGS)),
+    checked: Notes,
+    uncertainty: Notes,
+  }).check(
+    Schema.makeFilter((report) => countJsonBytes(report) <= MAX_REPORT_BYTES, {
+      message: `Keep the whole report within ${MAX_REPORT_BYTES} bytes of JSON`,
+    }),
+  );
+
+export const ReviewReport = reportWithFindings(Finding);
+export const SubmittedReviewReport = reportWithFindings(
+  Schema.Struct({ ...Finding.fields, title: FindingTitle }),
 );
 
 export const ReviewUsage = Schema.Struct({
@@ -84,6 +96,7 @@ export const ReviewUsage = Schema.Struct({
 export type Verdict = Exclude<ReviewOutcome, "errored">;
 export type Finding = typeof Finding.Type;
 export type ReviewReport = typeof ReviewReport.Type;
+export type SubmittedReviewReport = typeof SubmittedReviewReport.Type;
 export type ReviewUsage = typeof ReviewUsage.Type;
 
 /* Errors */

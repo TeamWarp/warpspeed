@@ -26,6 +26,7 @@ export const usage: ReviewUsage = {
 
 export const findingWith = (changes: Partial<Finding> = {}): Finding => ({
   severity: "nit",
+  title: "Refunds can exceed the original charge",
   path: "payments/refund.ts",
   revision: "head",
   line: 12,

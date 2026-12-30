@@ -14,7 +14,7 @@ import * as Ref from "effect/Ref";
 import { openReviewSession } from "../../src/container/session.ts";
 import type { ReviewRepository } from "../../src/container/repository.ts";
 import { makeReviewTools } from "../../src/container/tools/index.ts";
-import type { Finding, ReviewReport } from "../../src/workflow/report.ts";
+import type { Finding, SubmittedReviewReport } from "../../src/workflow/report.ts";
 import { callTools, finding, makeFakeModel, report, submit } from "../support/fake_model.ts";
 import { prepareOffline, withGit } from "../support/review_repository.ts";
 
@@ -157,6 +157,11 @@ describe("submitReview", () => {
       `Expected number\n  at ["findings"][0]["line"]`,
     ],
     [
+      "a finding with a blank title",
+      [submit({ ...report, findings: [{ ...finding, title: " " }] })],
+      `Give the finding a short title on one line\n  at ["findings"][0]["title"]`,
+    ],
+    [
       "a report that's too large overall",
       [submit(withNotes("x".repeat(1_900)))],
       "Keep the whole report within 65536 bytes of JSON",
@@ -277,7 +282,7 @@ describe("submitReview", () => {
     }),
   );
 
-  test.each<[string, ReviewReport]>([
+  test.each<[string, SubmittedReviewReport]>([
     ["is inconclusive", { ...report, verdict: "inconclusive", findings: [] }],
     ["contradicts itself", { ...report, verdict: "no_concerns" }],
   ])("accepts a report that %s, because the Worker decides what it means", (_, odd) =>
