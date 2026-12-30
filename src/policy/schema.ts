@@ -86,6 +86,16 @@ const Condition = Schema.Struct({
   max_lines: Schema.optionalKey(PositiveInt),
 }).check(Schema.isMinProperties(1, { message: "Add at least one condition" }));
 
+const AutoApprove = Schema.Struct({
+  ...Condition.fields,
+  skip_review: Schema.optionalKey(Schema.Boolean),
+}).check(
+  Schema.makeFilter(
+    ({ skip_review, ...conditions }) => skip_review === true || Struct.keys(conditions).length > 0,
+    { message: "Add at least one condition or set skip_review: true" },
+  ),
+);
+
 const Rule = Schema.Struct({
   name: Schema.NonEmptyString,
   paths: Schema.NonEmptyArray(PathPattern),
@@ -94,7 +104,7 @@ const Rule = Schema.Struct({
   approvals: PositiveInt.pipe(Schema.withDecodingDefaultKey(Effect.succeed(1))),
   approvers: Schema.optionalKey(Schema.NonEmptyArray(Approver)),
   fallback: Schema.optionalKey(Schema.Literal("anyone")),
-  auto_approve: Schema.optionalKey(Condition),
+  auto_approve: Schema.optionalKey(AutoApprove),
   dismiss_stale: StaleDismissalOrBoolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
 });
 

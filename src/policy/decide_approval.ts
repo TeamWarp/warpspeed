@@ -40,13 +40,16 @@ export const decideApproval = Effect.fn("decideApproval")(function* (
   );
 
   const approvedByPeople = Array.every(requirements, ({ status }) => status === "met");
-  const appApproval = yield* decideAppApproval(policy, facts, rules).pipe(
+  const eligibility = yield* determineApprovalEligibility(policy, facts, rules).pipe(
     Effect.catchTag("TeamNotFound", (error) =>
       approvedByPeople ? Effect.succeed("ineligible" as const) : Effect.fail(error),
     ),
   );
 
-  return { approvedByPeople, appApproval, requirements };
+  const appApproval = decideAppApproval(facts, rules, eligibility);
+  const skipsReview = eligibility === "review_skipped";
+
+  return { approvedByPeople, appApproval, skipsReview, requirements };
 });
 
 export const isPullRequestApproved = (decision: Decision) =>
@@ -55,17 +58,19 @@ export const isPullRequestApproved = (decision: Decision) =>
 export const isApprovedByApp = ({ appApproval }: Decision) =>
   appApproval === "approved" || appApproval === "retained";
 
-export const shouldSubmitAppApproval = (facts: Facts, { appApproval }: Decision) => {
+export const shouldSubmitAppApproval = (facts: Facts, { appApproval, skipsReview }: Decision) => {
   if (facts.isDraft) return false;
 
-  return appApproval === "due" || (appApproval === "retained" && hasReviewThat("passed", facts));
+  if (appApproval === "due") return true;
+
+  return appApproval === "retained" && (skipsReview || hasReviewThat("passed", facts));
 };
 
 export const qualifiesForAutomaticReview = (
   policy: Policy,
   facts: Facts,
-  { appApproval }: Decision,
-) => appApproval !== "ineligible" && wantsAutomaticReview(policy, facts);
+  { appApproval, skipsReview }: Decision,
+) => !skipsReview && appApproval !== "ineligible" && wantsAutomaticReview(policy, facts);
 
 export const findAppApproval = ({ approvals }: Facts) =>
   Array.findFirst(approvals, ({ isOurs }) => isOurs);
@@ -75,21 +80,45 @@ export const reviewsOfRevision = ({ reviews, revision }: Facts) =>
 
 /* Helpers */
 
-const decideAppApproval = Effect.fnUntraced(function* (
+const determineApprovalEligibility = Effect.fnUntraced(function* (
   policy: Policy,
   facts: Facts,
   rules: ReadonlyArray<Rule>,
-): Effect.fn.Return<Decision["appApproval"], TeamNotFound | GitHubError, Teams> {
-  if (hasReviewThat("rejected", facts)) return "ineligible";
-  if (!(yield* appMayApprove(policy, facts, rules))) return "ineligible";
+): Effect.fn.Return<ApprovalEligibility, TeamNotFound | GitHubError, Teams> {
+  const paths = changedPaths(facts);
+  const trustedRules = Array.filter(rules, (rule) => rule.auto_approve?.skip_review === true);
+  const skipsReview = rulesCoverAllPaths(trustedRules, paths);
+  if (!skipsReview && hasReviewThat("rejected", facts)) return "ineligible";
 
-  const hasPassed = hasReviewThat("passed", facts);
-  if (hasPassed && isRevisionApprovedByApp(facts)) return "approved";
-  if (canRetainAppApproval(facts, rules)) return "retained";
-  if (!hasPassed) return "waiting";
+  const rulesAllowApproval = yield* forEachInParallel(rules, ({ auto_approve }) => {
+    if (!auto_approve) return Effect.succeed(false);
+
+    const conditions =
+      skipsReview && !auto_approve.skip_review
+        ? Struct.omit(auto_approve, ["max_lines"])
+        : auto_approve;
+    return conditionHolds(conditions, facts);
+  });
+  const hasIgnoredFiles = Array.some(paths, matchesAnyPattern(policy.review_policy.ignore_paths));
+  if (facts.isFork || hasIgnoredFiles || !Boolean.every(rulesAllowApproval)) return "ineligible";
+
+  return skipsReview ? "review_skipped" : "review_required";
+});
+
+const decideAppApproval = (
+  facts: Facts,
+  rules: ReadonlyArray<Rule>,
+  eligibility: ApprovalEligibility,
+): Decision["appApproval"] => {
+  if (eligibility === "ineligible") return "ineligible";
+
+  const readyToApprove = eligibility === "review_skipped" || hasReviewThat("passed", facts);
+  if (readyToApprove && isRevisionApprovedByApp(facts)) return "approved";
+  if (canRetainAppApproval(facts, rules, eligibility)) return "retained";
+  if (!readyToApprove) return "waiting";
 
   return facts.isAppApprovalDismissed ? "dismissed" : "due";
-});
+};
 
 const wantsAutomaticReview = ({ review_policy }: Policy, facts: Facts) => {
   if (review_policy.run === "manual" || isRevisionReviewed(facts)) return false;
@@ -107,11 +136,14 @@ const applicableRules = Effect.fnUntraced(function* (policy: Policy, facts: Fact
 
   const paths = changedPaths(facts);
   const rules = Array.filter(active, (rule) => Array.some(paths, matchesAnyPattern(rule.paths)));
-  const isCovered = matchesAnyPattern(Array.flatMap(rules, Struct.get("paths")));
-  const isFullyCovered = Array.isReadonlyArrayNonEmpty(paths) && Array.every(paths, isCovered);
-
-  return isFullyCovered ? rules : Array.append(rules, UNCOVERED_FILES_RULE);
+  return rulesCoverAllPaths(rules, paths) ? rules : Array.append(rules, UNCOVERED_FILES_RULE);
 });
+
+const rulesCoverAllPaths = (rules: ReadonlyArray<Rule>, paths: ReadonlyArray<string>) => {
+  if (Array.isReadonlyArrayEmpty(rules) || Array.isReadonlyArrayEmpty(paths)) return false;
+
+  return Array.every(paths, matchesAnyPattern(Array.flatMap(rules, Struct.get("paths"))));
+};
 
 const isRuleActive = Effect.fnUntraced(function* (rule: Rule, facts: Facts) {
   if (rule.if && !(yield* conditionHolds(rule.if, facts))) return false;
@@ -197,25 +229,19 @@ const loginsThatApproved = (rule: Rule, facts: Facts) => {
 const isRevisionApprovedByApp = (facts: Facts) =>
   Option.exists(findAppApproval(facts), ({ revision }) => Equal.equals(revision, facts.revision));
 
-const canRetainAppApproval = (facts: Facts, rules: ReadonlyArray<Rule>) =>
-  Option.exists(findAppApproval(facts), ({ rulesWhenGiven }) =>
-    Array.every(
-      rules,
-      ({ name, dismiss_stale }) => !dismiss_stale.app && Array.contains(rulesWhenGiven, name),
-    ),
-  );
-
-const appMayApprove = Effect.fnUntraced(function* (
-  policy: Policy,
+const canRetainAppApproval = (
   facts: Facts,
   rules: ReadonlyArray<Rule>,
-) {
-  const rulesAllowIt = yield* forEachInParallel(rules, ({ auto_approve }) =>
-    auto_approve ? conditionHolds(auto_approve, facts) : Effect.succeed(false),
-  );
+  eligibility: ApprovalEligibility,
+) =>
+  Option.exists(findAppApproval(facts), ({ rulesWhenGiven, skippedReview }) => {
+    if (skippedReview && eligibility === "review_required") return false;
 
-  return !facts.isFork && !reviewSkipsFiles(policy, facts) && Boolean.every(rulesAllowIt);
-});
+    return Array.every(
+      rules,
+      ({ name, dismiss_stale }) => !dismiss_stale.app && Array.contains(rulesWhenGiven, name),
+    );
+  });
 
 const hasReviewThat = (outcome: Review["outcome"], facts: Facts) =>
   Array.some(reviewsOfRevision(facts), (review) => review.outcome === outcome);
@@ -225,9 +251,6 @@ const isRevisionReviewed = (facts: Facts) =>
 
 const hasReviewVerdict = ({ reviews }: Facts) =>
   Array.some(reviews, ({ outcome }) => outcome !== "errored");
-
-const reviewSkipsFiles = (policy: Policy, facts: Facts) =>
-  Array.some(changedPaths(facts), matchesAnyPattern(policy.review_policy.ignore_paths));
 
 const expandTeams = Effect.fnUntraced(function* (names: ReadonlyArray<string>) {
   const teams = yield* Teams;
@@ -292,6 +315,7 @@ const Approval = Schema.Struct({
   canWrite: Schema.Boolean,
   revision: Revision,
   rulesWhenGiven: Schema.Array(Schema.String),
+  skippedReview: Schema.optionalKey(Schema.Boolean),
 });
 
 export const Review = Schema.Struct({
@@ -322,6 +346,7 @@ const Requirement = Schema.Struct({
 
 export const Decision = Schema.Struct({
   approvedByPeople: Schema.Boolean,
+  skipsReview: Schema.Boolean,
   appApproval: Schema.Literals([
     "approved",
     "retained",
@@ -334,6 +359,8 @@ export const Decision = Schema.Struct({
 });
 
 /* Types */
+
+type ApprovalEligibility = "ineligible" | "review_required" | "review_skipped";
 
 export type Revision = typeof Revision.Type;
 export type ChangedFile = typeof ChangedFile.Type;

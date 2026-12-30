@@ -89,6 +89,7 @@ describe("approvals", () => {
     effect(function* () {
       expect(yield* decisionFor([everyChange])).toEqual({
         approvedByPeople: false,
+        skipsReview: false,
         appApproval: "waiting",
         requirements: [
           { rule: "Every change", from: "anyone", needed: 1, approvedBy: [], status: "waiting" },
@@ -96,6 +97,7 @@ describe("approvals", () => {
       });
       expect(yield* decisionFor([everyChange], { approvals: [approval("ana")] })).toEqual({
         approvedByPeople: true,
+        skipsReview: false,
         appApproval: "waiting",
         requirements: [
           { rule: "Every change", from: "anyone", needed: 1, approvedBy: ["ana"], status: "met" },
@@ -557,12 +559,123 @@ describe("the App", () => {
   );
 });
 
+describe("approval without review", () => {
+  const tools = { name: "Tools", paths: ["tools/**"], auto_approve: { skip_review: true } };
+  const docs = {
+    name: "Docs",
+    paths: ["docs/**"],
+    auto_approve: { skip_review: true, max_lines: 1000 },
+  };
+  const trustedChange = changedFile("tools/app.ts");
+  const largeChange = changedFile("tools/app.ts", { lines: Option.some(10_000) });
+  const otherChange = changedFile("src/app.ts");
+  const renamed = (from: string, to: string) =>
+    changedFile(to, { previousPath: Option.some(from) });
+  const rules = [everyChange, tools, docs];
+
+  test.each<[string, ReadonlyArray<ChangedFile>, Decision["appApproval"]]>([
+    ["ignores the ordinary size limit", [largeChange], "due"],
+    ["doesn't need a line count", [changedFile("tools/a.png", { lines: Option.none() })], "due"],
+    ["covers both names of a rename", [renamed("tools/a", "docs/a")], "due"],
+    ["reviews a rename into tools", [renamed("src/a", "tools/a")], "waiting"],
+    ["reviews a rename out of tools", [renamed("tools/a", "src/a")], "waiting"],
+    ["reviews a mixed change", [trustedChange, otherChange], "waiting"],
+    ["counts the entire mixed change", [largeChange, otherChange], "ineligible"],
+    [
+      "allows different rules to cover the change",
+      [trustedChange, changedFile("docs/a", { lines: Option.some(990) })],
+      "due",
+    ],
+    [
+      "applies a trusted rule's size limit to the entire change",
+      [trustedChange, changedFile("docs/a", { lines: Option.some(991) })],
+      "ineligible",
+    ],
+    [
+      "requires a person when a trusted rule limits lines and the count is unknown",
+      [changedFile("docs/a", { lines: Option.none() })],
+      "ineligible",
+    ],
+  ])(
+    "%s",
+    effect(function* (_, files, expected) {
+      const decision = yield* decisionFor(rules, { files });
+
+      expect(decision.appApproval).toBe(expected);
+      expect(decision.skipsReview).toBe(expected === "due");
+    }),
+  );
+
+  test.each<[string, Partial<Facts>]>([
+    ["a fork", { isFork: true }],
+    ["an incomplete file list", { hasUnlistedFiles: true }],
+    ["an empty file list", { files: [] }],
+    ["an ignored path", { files: [changedFile("tools/bun.lock")] }],
+    ["the policy file", { files: [changedFile("warpspeed.yml")] }],
+    ["the previous name of the policy file", { files: [renamed("warpspeed.yml", "tools/a")] }],
+    ["an overlapping human-only rule", { files: [changedFile("payments/a")] }],
+  ])(
+    "can't bypass %s, even after a passing review",
+    effect(function* (_, changes) {
+      const trustEverything = { ...tools, paths: ["**"] };
+      const decision = yield* decisionFor([trustEverything, payments], {
+        files: [trustedChange],
+        reviews: [passingReview],
+        ...changes,
+      });
+
+      expect(decision).toMatchObject({ appApproval: "ineligible", skipsReview: false });
+    }),
+  );
+
+  test.each([
+    { opened_by: ["ana"] },
+    { only_authors: ["acme/payments"] },
+    { base: ["release/**"] },
+  ])(
+    "keeps %o on both ordinary and trusted rules",
+    effect(function* (restriction) {
+      const ordinary = { ...everyChange, auto_approve: { max_lines: 250, ...restriction } };
+      const restrictedTools = {
+        ...tools,
+        name: "Restricted",
+        auto_approve: { skip_review: true, ...restriction },
+      };
+      const change = { files: [largeChange] };
+      const ordinaryDecision = yield* decisionFor([tools, ordinary], change);
+      const trustedDecision = yield* decisionFor([tools, restrictedTools], change);
+
+      expect(ordinaryDecision.appApproval).toBe("ineligible");
+      expect(trustedDecision.appApproval).toBe("ineligible");
+    }),
+  );
+
+  test.each([{ if: { base: ["release"] } }, { unless: { opened_by: ["dev"] } }])(
+    "ignores an inactive trusted rule: %o",
+    effect(function* (condition) {
+      const decision = yield* decisionFor([everyChange, { ...tools, ...condition }], {
+        files: [trustedChange],
+      });
+
+      expect(decision).toMatchObject({ appApproval: "waiting", skipsReview: false });
+    }),
+  );
+
+  test(
+    "still requires a person for an uncovered file",
+    effect(function* () {
+      const decision = yield* decisionFor([tools], { files: [trustedChange, otherChange] });
+      expect(decision.appApproval).toBe("ineligible");
+    }),
+  );
+});
+
 describe("people and the App", () => {
   const large = { files: [changedFile("src/app.ts", { lines: Option.some(251) })] };
   const byAna = { approvals: [approval("ana")] };
   const reviewed = { reviews: [passingReview] };
 
-  test.each<[string, Partial<Facts>, Omit<Decision, "requirements">]>([
+  test.each<[string, Partial<Facts>, Pick<Decision, "approvedByPeople" | "appApproval">]>([
     [
       "both approve",
       { approvals: [approval("ana"), byApp()], ...reviewed },

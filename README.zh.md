@@ -82,6 +82,37 @@ rules:
 | 更新 `.github/workflows/deploy.yml` | 需要人工批准 |
 | 修改 `src/button.ts` 中的 500 行 | 需要人工批准 |
 
+### 自动批准受信任路径的改动，无需审查
+
+设置 `skip_review: true` 后，如果只改动内部工具，Warpspeed 会直接批准，无需运行审查或等待 CI。GitHub 的合并要求仍然有效。
+
+```yaml
+version: 1
+mode: enforce
+
+review_policy:
+  run: every_push
+
+rules:
+  - name: All changes
+    paths: ["**"]
+    auto_approve: { max_lines: 250 }
+
+  - name: Internal tools
+    paths: ["internal-tools/**"]
+    auto_approve: { skip_review: true }
+
+  - name: Credentials
+    paths: ["**/credentials/**"]
+```
+
+| PR | 结果 |
+| --- | --- |
+| 在 `internal-tools/` 下改动 10,000 行 | 无需审查，直接批准 |
+| 在 `internal-tools/` 和 `src/` 下共改动 100 行 | 审查通过后自动批准 |
+| 在 `internal-tools/` 和 `src/` 下共改动 300 行 | 需要人工批准 |
+| 修改 `internal-tools/credentials/config.yml` | 需要人工批准 |
+
 ### 自动批准依赖更新
 
 允许 Warpspeed 自动批准 Dependabot 或 Renovate 提交的不超过 100 行的依赖更新。只要改动涉及 `package.json` 和 `bun.lock` 以外的文件，就需要人工批准。
@@ -285,7 +316,7 @@ Warpspeed 只对符合自动批准条件的改动发起自动审查。它会等�
 - `unless`：条件匹配时跳过该规则。
 - `auto_approve`：条件匹配时，允许 Warpspeed 代替人工批准。
 
-每个条件块至少要指定一个条件，且**同一块内的所有条件都必须满足**。
+每个条件块至少要指定一个条件，但 `auto_approve` 可以只包含 `skip_review: true`。除[免审批准](#免审批准)时不适用的行数限制外，**同一块内的所有条件都必须满足**。
 
 | 条件 | 示例 | 判断方式 |
 | --- | --- | --- |
@@ -312,7 +343,17 @@ Warpspeed 只对符合自动批准条件的改动发起自动审查。它会等�
 
 设置 `approvals: 2` 时，要么由两位符合条件的人批准，要么由 App 单独批准。App 的批准不能抵其中一票。
 
-如果审查结果要求人工介入，或者有人撤销了 App 的批准，App 就不会再批准同一版本。
+如果必需的审查要求人工介入，或者有人撤销了 App 的批准，App 就不会再批准同一版本。
+
+### 免审批准
+
+在 `auto_approve` 中设置 `skip_review: true`，即可将该规则覆盖的路径设为受信任路径。默认值为 `false`。与要求人工批准的 `review_policy.ignore_paths` 不同，即使设置了 `run: manual`，只要 PR 不是草稿，App 就可以立即批准。
+
+- **所有改动的路径**都必须匹配至少一条免审规则，包括重命名前后的路径。否则，整个 PR 都按常规审查规则和行数限制处理。
+- 如果所有路径都受信任，只有免审规则中的 `auto_approve.max_lines` 生效。每个上限都按整个 PR 的改动行数计算。例如，设置 `auto_approve: { skip_review: true, max_lines: 1000 }` 后，超过 1,000 行就需要人工批准。
+- 所有匹配规则中的作者和目标分支条件仍然有效。没有设置 `auto_approve` 的规则始终要求人工批准。来自 fork 的 PR、文件列表不完整的 PR，以及涉及忽略路径或 `warpspeed.yml` 的改动都不能免审批准。
+- 仍可在评论中提及 App 来请求审查。只要改动仍符合免审条件，审查结果就不会影响批准。
+- 如果后续推送涉及需要审查的路径，即使设置了 `dismiss_stale: false`，Warpspeed 也会撤销先前的免审批准。
 
 ### 推送后已有的批准是否有效
 

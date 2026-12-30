@@ -118,6 +118,149 @@ const byAna = { id: 50, login: "ana" };
 const isUnavailable = () => graphQlError("SERVICE_UNAVAILABLE", "Something went wrong");
 const forbidden = () => graphQlError("FORBIDDEN", "Resource not accessible by integration");
 
+describe("approval without review", () => {
+  const toolsRule = `  - name: Tools
+    paths: ["tools/**"]
+    auto_approve: { skip_review: true }
+    dismiss_stale: false
+`;
+  const toolsFile = { filename: "tools/script.ts" };
+  const trusted = {
+    policy: policyWith({ dismissesApp: false }) + toolsRule,
+    files: [toolsFile],
+  };
+
+  test(
+    "approves once without a workflow, even after repeated events",
+    effect(function* () {
+      const { reviewedCommits, approvalWrites, latestCheckOn, ...actions } =
+        yield* makeApprovalWorld({ ...trusted, files: [{ ...toolsFile, changes: 10_000 }] });
+      yield* actions.pushCommit("h1");
+      yield* actions.updatePullRequest();
+
+      expect(approvalWrites()).toEqual(["ApprovePullRequest"]);
+      expect(reviewedCommits()).toEqual([]);
+      expect(latestCheckOn("h1")).toMatchObject({ conclusion: "success", title: APPROVED });
+      expect(latestCheckOn("h1")?.summary).toContain("✅ Every change | Covered by policy");
+      expect(latestCheckOn("h1")?.summary).toContain("✅ Tools | Covered by policy");
+    }),
+  );
+
+  test(
+    "withdraws the approval on a mixed push even when every rule keeps stale approvals",
+    effect(function* () {
+      const { world, reviewedCommits, titleOn, ...actions } = yield* makeApprovalWorld({
+        ...trusted,
+        policy: trusted.policy.replace("every_push", "once"),
+      });
+      yield* actions.pushCommit("h1");
+      yield* actions.updatePullRequest();
+      yield* actions.pushCommit("h2", { files: [toolsFile, { filename: "src/app.ts" }] });
+
+      expect(world.reviews).toMatchObject([
+        {
+          commit: "h1",
+          state: "DISMISSED",
+          dismissalMessage: "This change no longer qualifies for approval without review.",
+        },
+      ]);
+      expect(titleOn("h2")).toBe(REVIEWING);
+      expect(reviewedCommits()).toEqual(["h2"]);
+
+      yield* actions.answerReview("h2", passes);
+      expect(world.reviews.at(-1)).toMatchObject({ commit: "h2", login: OUR_LOGIN });
+      expect(titleOn("h2")).toBe(APPROVED);
+    }),
+  );
+
+  test(
+    "recovers a lost approval response without letting it cover a later untrusted change",
+    effect(function* () {
+      const { pullRequests, approvalWrites, pushCommit, titleOn } = yield* makeApprovalWorld({
+        ...trusted,
+        loseAnswerTo: "ApprovePullRequest",
+      });
+      yield* Effect.exit(pushCommit("h1"));
+      yield* pullRequests.runJobs;
+      expect(titleOn("h1")).toBe(APPROVED);
+
+      yield* pushCommit("h2", { files: [toolsFile, { filename: "src/app.ts" }] });
+      expect(approvalWrites()).toEqual(["ApprovePullRequest", "DismissReview"]);
+      expect(titleOn("h2")).toBe(REVIEWING);
+    }),
+  );
+
+  test(
+    "withdraws the approval when a human-only path is added",
+    effect(function* () {
+      const { approvalWrites, pushCommit, reviewedCommits, titleOn } =
+        yield* makeApprovalWorld(trusted);
+      yield* pushCommit("h1");
+      yield* pushCommit("h2", { files: [toolsFile, { filename: "payments/a.ts" }] });
+
+      expect(approvalWrites()).toEqual(["ApprovePullRequest", "DismissReview"]);
+      expect(reviewedCommits()).toEqual([]);
+      expect(titleOn("h2")).toBe("Waiting for approval from acme/payments");
+    }),
+  );
+
+  test(
+    "stops an obsolete review when a push leaves only trusted files",
+    effect(function* () {
+      const { pushCommit, reviewedCommits, commitsWithDestroyedContainers, titleOn } =
+        yield* makeApprovalWorld({ policy: trusted.policy });
+      yield* pushCommit("h1");
+      yield* pushCommit("h2", { files: [toolsFile] });
+
+      expect(reviewedCommits()).toEqual(["h1"]);
+      expect(commitsWithDestroyedContainers()).toEqual(["h1"]);
+      expect(titleOn("h2")).toBe(APPROVED);
+    }),
+  );
+
+  test(
+    "waits for a draft to be ready and respects a dismissal until a new commit",
+    effect(function* () {
+      const { approvalWrites, reviewedCommits, titleOn, ...actions } = yield* makeApprovalWorld({
+        ...trusted,
+        draft: true,
+      });
+      yield* actions.pushCommit("h1");
+      expect(approvalWrites()).toEqual([]);
+      expect(titleOn("h1")).toBe("Ready to approve once this isn't a draft");
+
+      yield* actions.updatePullRequest({ draft: false });
+      yield* actions.dismissByHand(1);
+      yield* actions.updatePullRequest();
+      expect(titleOn("h1")).toBe(WAITING);
+      expect(approvalWrites()).toEqual(["ApprovePullRequest"]);
+
+      yield* actions.pushCommit("h2");
+      expect(approvalWrites()).toEqual(["ApprovePullRequest", "ApprovePullRequest"]);
+      expect(reviewedCommits()).toEqual([]);
+    }),
+  );
+
+  test(
+    "only previews the approval in observe mode",
+    effect(function* () {
+      const { pushCommit, reviewedCommits, approvalWrites, latestCheckOn } =
+        yield* makeApprovalWorld({
+          ...trusted,
+          policy: policyWith({ mode: "observe" }) + toolsRule,
+        });
+      yield* pushCommit("h1");
+
+      expect(approvalWrites()).toEqual([]);
+      expect(reviewedCommits()).toEqual([]);
+      expect(latestCheckOn("h1")).toMatchObject({
+        conclusion: "neutral",
+        title: "Observe mode: Approved",
+      });
+    }),
+  );
+});
+
 describe("a review that passes", () => {
   test(
     "makes the App approve that commit once, however many events follow",

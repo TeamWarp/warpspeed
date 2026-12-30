@@ -244,6 +244,24 @@ rules:
   };
 
   test(
+    "doesn't hold up a policy approval, even when required checks fail",
+    effect(function* () {
+      const { github, openPullRequest } = yield* makePullRequestWorld({
+        ...required,
+        policy:
+          reviewedPolicy() +
+          '  - { name: Tools, paths: ["tools/**"], auto_approve: { skip_review: true } }',
+        files: [{ filename: "tools/script.ts" }],
+        checkRuns: [{ name: "Test", conclusion: "failure" }],
+      });
+      yield* openPullRequest;
+
+      expect(titleOn(github, "h1")).toBe(APPROVED);
+      expect(github.operations).toContain("ApprovePullRequest");
+    }),
+  );
+
+  test(
     "is waited for, then a review starts once it passes",
     effect(function* () {
       const { world, github, openPullRequest, sendWebhook, runJobs } =

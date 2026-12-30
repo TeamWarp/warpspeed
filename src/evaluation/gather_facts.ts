@@ -136,7 +136,7 @@ const isOurApprovalDismissedByOthers = (
   review.viewerDidAuthor &&
   review.state === "DISMISSED" &&
   !Array.contains(history.withdrawnApprovals, review.fullDatabaseId) &&
-  Equal.equals(revisionWhenApproved(review, revision, history), revision);
+  Equal.equals(approvalDetails(review, revision, history).revision, revision);
 
 const toApproval = (
   review: ReturnType<typeof standingApprovals>[number],
@@ -151,26 +151,29 @@ const toApproval = (
     isBot: isBot(author),
     isOurs: viewerDidAuthor,
     canWrite: !isBot(author) && authorCanPushToRepository,
-    revision: revisionWhenApproved(review, revision, history),
-    rulesWhenGiven: Option.match(findGivenApproval(id, history), {
-      onNone: () => [],
-      onSome: ({ rules }) => rules,
-    }),
+    ...approvalDetails(review, revision, history),
   };
 };
 
-const findGivenApproval = (reviewId: number, { approvals }: History) =>
-  Array.findFirst(approvals, ({ id }) => id === reviewId);
-
-const revisionWhenApproved = (
+const approvalDetails = (
   { fullDatabaseId, commit }: Pick<GitHubApi.Review, "fullDatabaseId" | "commit">,
   current: Revision,
   history: History,
-): Revision =>
-  Option.match(findGivenApproval(fullDatabaseId, history), {
-    onNone: () => guessRevisionWhenApproved(fullDatabaseId, commit?.oid, current, history),
-    onSome: ({ revision }) => revision,
+) => {
+  const given = Array.findFirst(history.approvals, ({ id }) => id === fullDatabaseId);
+
+  return Option.match(given, {
+    onNone: () => ({
+      revision: guessRevisionWhenApproved(fullDatabaseId, commit?.oid, current, history),
+      rulesWhenGiven: [],
+    }),
+    onSome: ({ revision, rules, skippedReview = false }) => ({
+      revision,
+      rulesWhenGiven: rules,
+      skippedReview,
+    }),
   });
+};
 
 const guessRevisionWhenApproved = (
   reviewId: number,

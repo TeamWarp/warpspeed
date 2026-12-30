@@ -101,7 +101,7 @@ const submitApproval = Effect.fnUntraced(
     }
 
     const { fullDatabaseId } = yield* github.approvePullRequest(pullRequest.id, head);
-    yield* store.recordApproval(fullDatabaseId, facts, decision);
+    yield* store.recordApproval({ id: fullDatabaseId, isOurs: true }, facts, decision);
     yield* Effect.log("Approval submitted").pipe(
       Effect.annotateLogs({ ...toApprovalAttributes({ fullDatabaseId }), "github.commit": head }),
     );

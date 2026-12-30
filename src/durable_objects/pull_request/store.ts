@@ -14,7 +14,7 @@ import {
 } from "../../evaluation/history.ts";
 import type { PublishedCheck } from "../../github/client.ts";
 import type { AppTag, WebhookEvent } from "../../github/events.ts";
-import type { Decision, Facts, Review } from "../../policy/decide_approval.ts";
+import type { Approval, Decision, Facts, Review } from "../../policy/decide_approval.ts";
 import type { ReviewOutcome, ReviewRequest } from "../../workflow/index.ts";
 import type { ReviewReport } from "../../workflow/report.ts";
 
@@ -70,15 +70,23 @@ export const makeStore = Effect.gen(function* () {
     );
 
     const saveAuthors = storage.put("authors", facts.authors);
-    const saveApprovals = Array.map(current, ({ id }) => recordApproval(id, facts, decision));
+    const saveApprovals = Array.map(current, (approval) =>
+      recordApproval(approval, facts, decision),
+    );
 
     yield* Effect.all([saveAuthors, ...saveApprovals], { concurrency: "unbounded", discard: true });
   });
 
-  const recordApproval = (id: number, { revision }: Facts, { requirements }: Decision) => {
+  const recordApproval = (
+    approval: Pick<Approval, "id" | "isOurs" | "skippedReview">,
+    { revision }: Facts,
+    { requirements, skipsReview }: Decision,
+  ) => {
+    const { id } = approval;
     const rules = Array.map(requirements, ({ rule }) => rule);
+    const skippedReview = approval.isOurs && (approval.skippedReview ?? skipsReview);
 
-    return storage.put<GivenApproval>(`approval:${id}`, { id, revision, rules });
+    return storage.put<GivenApproval>(`approval:${id}`, { id, revision, rules, skippedReview });
   };
 
   const recordWithdrawal = ({ approvals }: Withdrawal) =>

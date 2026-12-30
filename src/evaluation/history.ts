@@ -53,4 +53,5 @@ export interface GivenApproval {
   readonly id: number;
   readonly revision: Revision;
   readonly rules: ReadonlyArray<string>;
+  readonly skippedReview?: boolean;
 }

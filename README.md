@@ -82,6 +82,37 @@ rules:
 | Updates `.github/workflows/deploy.yml` | Requires human approval |
 | Changes 500 lines in `src/button.ts` | Requires human approval |
 
+### Automatically approve trusted paths without review
+
+Use `skip_review: true` to approve changes confined to internal tools without running a review or waiting for CI. GitHub's merge requirements still apply.
+
+```yaml
+version: 1
+mode: enforce
+
+review_policy:
+  run: every_push
+
+rules:
+  - name: All changes
+    paths: ["**"]
+    auto_approve: { max_lines: 250 }
+
+  - name: Internal tools
+    paths: ["internal-tools/**"]
+    auto_approve: { skip_review: true }
+
+  - name: Credentials
+    paths: ["**/credentials/**"]
+```
+
+| Pull request | Result |
+| --- | --- |
+| Changes 10,000 lines in `internal-tools/` | Warpspeed approves without review |
+| Changes 100 lines total in `internal-tools/` and `src/` | Warpspeed approves if review passes |
+| Changes 300 lines total in `internal-tools/` and `src/` | Requires human approval |
+| Updates `internal-tools/credentials/config.yml` | Requires human approval |
+
 ### Automatically approve dependency updates
 
 Let Warpspeed approve updates of up to 100 lines from Dependabot or Renovate. Changes to any file outside `package.json` and `bun.lock` need human approval.
@@ -291,7 +322,7 @@ Each rule can use three kinds of conditions:
 - `unless` skips the rule when the conditions match.
 - `auto_approve` lets Warpspeed approve in place of a person when the conditions match.
 
-Each block needs at least one condition. **All conditions in the same block must match.**
+Each block needs at least one condition, except that `auto_approve` can contain just `skip_review: true`. **All conditions in the same block must match** unless a [trusted path](#approval-without-review) overrides a line limit.
 
 | Condition | Example | What it checks |
 | --- | --- | --- |
@@ -318,7 +349,17 @@ A passing review can replace human approvals only if **every matching rule** has
 
 With `approvals: 2`, either two eligible people approve or the App approves on its own. One person and the App don't count as two approvals.
 
-If a review asks for a person or someone dismisses the App's approval, the App won't approve that revision again.
+If a required review asks for a person or someone dismisses the App's approval, the App won't approve that revision again.
+
+### Approval without review
+
+Set `skip_review: true` inside `auto_approve` to trust a rule's paths. It defaults to `false`. Unlike `review_policy.ignore_paths`, which requires a person, this lets the App approve as soon as the pull request is ready, even with `run: manual`.
+
+- **Every changed path** must match a trusted rule, including both paths of a rename. Otherwise, normal review rules and line limits apply to the entire pull request.
+- Only trusted rules' `auto_approve.max_lines` limits apply when all paths are trusted. Each limit counts the entire pull request. For example, `auto_approve: { skip_review: true, max_lines: 1000 }` requires a person above 1,000 lines.
+- Author and target branch conditions still apply across all matching rules. A rule without `auto_approve` always requires a person. Forks, incomplete file lists, ignored paths, and changes to `warpspeed.yml` never qualify.
+- You can still tag the App for a review. Findings don't affect approval while the change qualifies.
+- If a push introduces a path that needs review, Warpspeed withdraws the approval granted without review, even with `dismiss_stale: false`.
 
 ### Stale approvals after a push
 

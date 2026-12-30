@@ -178,6 +178,30 @@ describe("a tag doesn't change who can approve:", () => {
   );
 
   test(
+    "a manual review can raise concerns without revoking a policy approval",
+    effect(function* () {
+      const { github, titleOn, reviewedCommits, ...actions } = yield* makeTagWorld({
+        policy:
+          policyWith("run: manual") +
+          '  - { name: Tools, paths: ["tools/**"], auto_approve: { skip_review: true } }',
+        files: [{ filename: "tools/script.ts" }],
+      });
+      yield* actions.updatePullRequest({});
+      expect(titleOn("h1")).toBe(APPROVED);
+      expect(reviewedCommits()).toEqual([]);
+
+      yield* actions.tagApp("IC_1");
+      yield* actions.answerReview("h1", rejects);
+
+      expect(reviewedCommits()).toEqual(["h1"]);
+      expect(titleOn("h1")).toBe(APPROVED);
+      expect(github.checks().at(-1)?.summary).toContain("This review doesn't affect approval.");
+      expect(github.operations).not.toContain("DismissReview");
+      expect(github.world.reviews).toHaveLength(1);
+    }),
+  );
+
+  test(
     "what people approved stays approved, whatever the review says",
     effect(function* () {
       const { titleOn, ...actions } = yield* makeTagWorld(approvedByBen);

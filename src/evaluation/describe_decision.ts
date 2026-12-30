@@ -34,10 +34,15 @@ export const describeDecision = (evaluated: DecisionContext): Description => {
     state: stateForMode(mode, state),
     title: mode === "observe" ? `Observe mode: ${title}` : title,
     summary: Array.getSomes([
-      mode === "observe" ? Option.some("Observe mode: this shows what the policy would decide, and never blocks a merge.") : Option.none(),
+      mode === "observe"
+        ? Option.some(
+            "Observe mode: this shows what the policy would decide, and never blocks a merge.",
+          )
+        : Option.none(),
       Option.map(proposal, ({ message }) => codeBlock(message)),
       Option.flatMap(ci, describeCi),
       ...Array.map(refusals, (refusal) => Option.some(describeRefusal(refusal, decision))),
+      describePolicyApproval(context),
       describeRetainedApproval(facts, decision),
       describeReview(context),
       Option.some(requirementsTable(decision)),
@@ -45,12 +50,18 @@ export const describeDecision = (evaluated: DecisionContext): Description => {
   };
 };
 
-export const describeWithdrawal = (facts: Facts, { appApproval }: Decision) => {
-  if (Array.some(reviewsOfRevision(facts), ({ outcome }) => outcome === "rejected")) {
+export const describeWithdrawal = (facts: Facts, { appApproval, skipsReview }: Decision) => {
+  const rejected = Array.some(reviewsOfRevision(facts), ({ outcome }) => outcome === "rejected");
+  if (!skipsReview && rejected) {
     return `The review of ${shortCommit(facts.revision)} asked for a person to look at it.`;
   }
   if (appApproval === "ineligible") return "This change now needs a person to approve it.";
   if (appApproval === "dismissed") return "Someone dismissed the App's latest approval.";
+
+  const earlierApproval = Option.getOrUndefined(findAppApproval(facts));
+  if (!skipsReview && earlierApproval?.skippedReview) {
+    return "This change no longer qualifies for approval without review.";
+  }
 
   return "This approval was for an earlier version of the change.";
 };
@@ -87,6 +98,18 @@ const describeRefusedApproval = (decision: Decision) => {
 
 const REFUSED_DISMISSAL =
   "GitHub refused to dismiss the App's earlier approval. It doesn't count here anymore, but GitHub still shows it, so someone has to dismiss it by hand. If the branch limits who can dismiss reviews, add the App there.";
+
+const describePolicyApproval = ({ mode, decision }: DecisionContext) => {
+  if (!decision.skipsReview) return Option.none();
+  if (decision.appApproval === "dismissed") {
+    return Option.some("Someone dismissed the App's approval for this commit.");
+  }
+  if (mode === "observe") {
+    return Option.some("This change would be automatically approved without review.");
+  }
+
+  return Option.some("All changed files qualify for automatic approval without review.");
+};
 
 const describeRetainedApproval = (facts: Facts, { appApproval }: Decision) =>
   appApproval === "retained"
@@ -135,9 +158,7 @@ const findLatestReport = (
 ) =>
   pipe(
     reportedReviews,
-    Array.filter(
-      (review) => review.outcome === outcome && Equal.equals(review.revision, revision),
-    ),
+    Array.filter((review) => review.outcome === outcome && Equal.equals(review.revision, revision)),
     Array.sortWith(({ finishedAt }) => finishedAt, Order.Number),
     Array.last,
   );
@@ -148,6 +169,10 @@ const describeOutcome = (
   isReviewing: boolean,
 ) => {
   const { decision } = context;
+  if (decision.skipsReview) {
+    if (outcome === "rejected") return "raised concerns. This review doesn't affect approval.";
+    return outcome === "passed" ? "passed." : "didn't finish.";
+  }
   if (outcome === "rejected") {
     const stands = decision.approvedByPeople ? "" : " That stands until there's a new commit.";
     return `asked for a person to look at it.${stands}`;
@@ -255,8 +280,9 @@ const approversStillNeeded = ({ from, needed, approvedBy }: Requirement) => {
 const nameApprovers = (from: Requirement["from"]) =>
   from === "anyone" ? "anyone who isn't an author" : from.join(" or ");
 
-const coveredRow = ({ rule }: Requirement, { appApproval }: Decision) => {
-  const coveredBy = appApproval === "retained" ? "the App's earlier approval" : "the review";
+const coveredRow = ({ rule }: Requirement, { appApproval, skipsReview }: Decision) => {
+  const source = skipsReview ? "policy" : "the review";
+  const coveredBy = appApproval === "retained" ? "the App's earlier approval" : source;
 
   return `| ✅ ${tableCell(rule)} | Covered by ${coveredBy} |`;
 };

@@ -41,6 +41,7 @@ const met: Requirement = { ...waiting, approvedBy: ["ana"], status: "met" };
 
 const undecided: Decision = {
   approvedByPeople: false,
+  skipsReview: false,
   appApproval: "waiting",
   requirements: [waiting],
 };
@@ -124,6 +125,39 @@ describe("what a review decided", () => {
     });
 
     expect(summary).not.toContain("review of");
+  });
+});
+
+describe("approval without review", () => {
+  const byPolicy = { ...byApp, skipsReview: true };
+
+  test("credits the policy rather than a review", () => {
+    const { title, state, summary } = describeWith({ decision: byPolicy });
+
+    expect({ title, state }).toEqual({ title: "Approved", state: "success" });
+    expect(summary).toContain("All changed files qualify for automatic approval without review.");
+    expect(summary).toContain("| ✅ Every change | Covered by policy |");
+    expect(summary).not.toContain("the review");
+  });
+
+  test("explains the preview in observe mode", () => {
+    const description = describeWith({
+      mode: "observe",
+      decision: { ...byPolicy, appApproval: "due" },
+    });
+
+    expect(description.state).toBe("neutral");
+    expect(description.summary).toContain(
+      "This change would be automatically approved without review.",
+    );
+    expect(description.summary).toContain("Covered by policy");
+  });
+
+  test("doesn't attribute an approval to a passing manual review", () => {
+    const summary = summaryOf(byPolicy, ["passed"]);
+
+    expect(summary).toContain("The review of `abc1234` passed.");
+    expect(summary).not.toContain("so nobody else has to approve");
   });
 });
 

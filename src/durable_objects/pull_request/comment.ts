@@ -102,9 +102,11 @@ const renderStatusComment = Effect.fnUntraced(function* ({
 
 const canTagHelp = (outcome: Evaluation["outcome"]) =>
   Option.exists(outcome, ({ facts, decision, needsReview }) => {
-    const hasVerdict = Array.some(reviewsOfRevision(facts), ({ outcome }) => outcome !== "errored");
+    if (decision.skipsReview || isPullRequestApproved(decision) || needsReview || facts.isFork) {
+      return false;
+    }
 
-    return !isPullRequestApproved(decision) && !needsReview && !facts.isFork && !hasVerdict;
+    return !Array.some(reviewsOfRevision(facts), ({ outcome }) => outcome !== "errored");
   });
 
 const commentOnLines = Effect.fnUntraced(function* (

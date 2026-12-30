@@ -116,6 +116,21 @@ test.each([
   }),
 );
 
+test.each([
+  { skip_review: true },
+  { skip_review: true, only_authors: ["acme/tools"], base: ["main"], max_lines: 500 },
+  { skip_review: false, max_lines: 250 },
+])(
+  "reads auto_approve: %o",
+  effect(function* (auto_approve) {
+    const policy = yield* parsePolicy(
+      withRule(JSON.stringify({ name: "Tools", paths: ["tools/**"], auto_approve })),
+    );
+
+    expect(policy.rules[0].auto_approve).toEqual(auto_approve);
+  }),
+);
+
 describe("refuses", () => {
   test.each([
     ["a misspelled key", '{ name: A, paths: ["**"], aprovers: [ana] }', '["rules"][0]["aprovers"]'],
@@ -124,6 +139,31 @@ describe("refuses", () => {
     ["a bare folder", '{ name: A, paths: ["payments/"] }', 'End a folder with "/**"'],
     ["an unclosed group", '{ name: A, paths: ["{payments,ledger/**"] }', "Close every"],
     ["an empty condition", '{ name: A, paths: ["**"], unless: {} }', "at least one condition"],
+    [
+      "empty auto_approve",
+      '{ name: A, paths: ["**"], auto_approve: {} }',
+      "at least one condition",
+    ],
+    [
+      "skip_review: false without conditions",
+      '{ name: A, paths: ["**"], auto_approve: { skip_review: false } }',
+      "at least one condition",
+    ],
+    [
+      "a non-boolean skip_review",
+      '{ name: A, paths: ["**"], auto_approve: { skip_review: "true" } }',
+      '["auto_approve"]["skip_review"]',
+    ],
+    [
+      "skip_review in if",
+      '{ name: A, paths: ["**"], if: { skip_review: true } }',
+      '["if"]["skip_review"]',
+    ],
+    [
+      "skip_review in unless",
+      '{ name: A, paths: ["**"], unless: { skip_review: true } }',
+      '["unless"]["skip_review"]',
+    ],
     ["zero approvals", '{ name: A, paths: ["**"], approvals: 0 }', '["rules"][0]["approvals"]'],
     ["no approvers", '{ name: A, paths: ["**"], approvers: [] }', '["rules"][0]["approvers"]'],
     ["an @ in a name", '{ name: A, paths: ["**"], approvers: ["@ana"] }', "Use a username"],
